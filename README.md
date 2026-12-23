@@ -2,31 +2,48 @@
   <img src="icon.jpg" width="100" alt="HomeNX2">
   <h1>HomeNX2</h1>
   <p><strong>A native Home Assistant client for Nintendo Switch 2</strong></p>
-  <p>0.4.0 alpha · C++20 and SDL2 · English and Spanish · No WebKit required</p>
-  <p><a href="docs/README.es.md">Leer en español</a> · <a href="#build-for-switch-2">Build</a> · <a href="#connect-your-home">Connect</a> · <a href="#controls">Controls</a> · <a href="docs/development.md">Development</a></p>
-  <img src="docs/images/home.png" width="900" alt="HomeNX2 home screen showing presence, lights, weather and six readings">
-  <p><em>Desktop capture at 1280 × 720 with simulated devices.</em></p>
+  <p>0.4.8 alpha · C++20 and SDL2 · English / Español · No WebKit</p>
+  <p><a href="docs/README.es.md">Leer en español</a> · <a href="#build-for-switch-2">Build</a> · <a href="#connect-your-home">Connect</a> · <a href="#controls">Controls</a></p>
+  <img src="docs/images/exterior-048.png" width="900" alt="Home dashboard with interactive presence, lights and alerts">
 </div>
 
-Check which lights are on, see who's home and toggle a device with a Joy-Con. HomeNX2 draws its own interface and connects directly to your existing Home Assistant server through the REST API. You can try the demo without an account.
+HomeNX2 connects to your existing Home Assistant server using its REST API. It does not need a browser or a Lovelace dashboard. Use the controller or touchscreen to browse your home and operate supported accessories.
 
-> **Alpha status** — This repository ships source code. Desktop tests use simulated data. The Switch 2 build, networking and return to hbmenu still need verification on hardware for this version.
+> **Alpha:** source code only. Screenshots in this README are desktop SDL2 renders with fictional devices; Switch 2 hardware, real integrations and return to hbmenu require verification.
 
-## Make the dashboard yours
+## What's new in 0.4.8
 
-HomeNX2 starts with six readings instead of a list of every entity. Pick a tile with **A** to assign any entity. Your choices take priority, followed by HomeNX2 favorites and a mix of available devices. Press **ZL** to return a tile to automatic selection. Favorites and assignments are stored separately for each server URL.
+### One climate control panel
 
-<img src="docs/images/interior.png" width="820" alt="Interior view with six isometric tiles for the selected entities">
+Set the target temperature with a slider and select the supported HVAC, fan, preset and swing modes in the same panel. Change the temperature with Left/Right or drag the slider, then press A or Apply. Other actions remain accessible without pressing B. The active options are marked and the panel stays open while a command refreshes. Available controls are discovered from each climate entity; not every device exposes every mode or temperature range.
 
-**Y** switches between the house and an isometric overview. Both are illustrations. The app does not import Lovelace cards, areas or the physical layout of your home. No specific brand, solar installation or vehicle is required.
+<img src="docs/images/climate-048.png" width="900" alt="Climate control with slider and mode buttons in one panel">
 
-- Home refreshes from `/api/states` about every ten seconds. Press **X** to request a fresh reading.
-- Lights, switches, fans and input booleans support confirmed on/off actions. Other entities are read-only.
-- The sidebar shows up to three available groups. A dash means no reading. A question mark indicates a partial count. Check Home Assistant directly if the connection drops.
+### Your rooms, not a fixed house layout
+
+Switch between exterior and interior with Y or the view button. The interior illustration matches the exterior's visual style; the room buttons are generated from Home Assistant's areas and floors and show the actual accessories in each area. There is no imported floor plan. Unassigned accessories appear in an Unassigned group. If area lookup fails, the Rooms tab displays a warning.
+
+<img src="docs/images/interior-048.png" width="900" alt="Illustrative cutaway house with Home Assistant room shortcuts">
+
+### Interactive home summary
+
+Select Alerts, At home or Lights with the controller or touch.
+- **Alerts:** view active alerts, such as an open door, low battery or offline accessory.
+- **At home:** view the known people and their presence states.
+- **Lights:** see on/off states and toggle individual lights directly.
+- The six readings on the right can be assigned or controlled, depending on their entity.
+
+| Presence | Lights |
+| --- | --- |
+| <img src="docs/images/presence-048.png" width="440" alt="Presence popup"> | <img src="docs/images/lights-048.png" width="440" alt="Light control popup"> |
+
+[Alert details](docs/images/alerts-048.png) · [Room accessories](docs/images/room-048.png)
+
+Counts can be partial or unavailable. Alerts are not a substitute for a dedicated safety or alarm system.
 
 ## Build for Switch 2
 
-Use Linux or WSL2 with Docker and a working [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) image containing libounce and `switch2_rules`. The default image name is `ounce-devkit`. This client assumes you already have a compatible homebrew environment.
+Use Linux or WSL2 with Docker and a working [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) image containing libounce and `switch2_rules`.
 
 ```bash
 git clone https://github.com/amariscalc/HomeNX2.git
@@ -34,50 +51,38 @@ cd HomeNX2
 bash switch2.sh
 ```
 
-The script mounts the project in a temporary container and installs missing SDL2, curl and Mbed TLS portlibs. Internet access may be required. To use a different local image, run `IMAGE=my-image:tag bash switch2.sh`.
+The script uses the local image `ounce-devkit`, installs missing SDL2, curl and Mbed TLS portlibs, builds the NRO and checks its metadata. Use `IMAGE=my-image:tag bash switch2.sh` for another local image.
 
-Copy **`dist/switch/HomeNX2/HomeNX2.nro`** to **`sdmc:/switch/HomeNX2/HomeNX2.nro`**. Keep any existing settings. Launch HomeNX2 from hbmenu and select the demo or connect your server.
+Copy `dist/switch/HomeNX2/HomeNX2.nro` to `sdmc:/switch/HomeNX2/HomeNX2.nro`. Keep your existing configuration.
 
 ## Connect your home
 
-Use your Home Assistant base URL, such as `https://ha.example.org`, without a dashboard path. In your Home Assistant profile, create a long-lived access token for this device. Use an account with only the permissions you need.
+Use the Home Assistant base URL (no Lovelace or API suffix) and a long-lived access token from your profile. Use a dedicated account with the minimum permissions required.
 
-1. Choose phone setup and scan the QR code on the same trusted Wi-Fi network. The console serves a temporary HTTPS page for three minutes. The QR contains a one-time pairing secret. Keep it private.
-2. Before entering credentials, compare the full SHA-256 certificate fingerprint in the phone browser with the one on the console. If you cannot verify it, cancel and use manual entry.
-3. Enter the server URL and token on the phone. Send them and confirm the displayed address on the console with **A**. Press **B** to cancel.
-
-QR and manual entry keep the token in memory for the session. For file setup, copy [servidor.ejemplo.json](servidor.ejemplo.json) to `servidor.json` next to the NRO. **That file stores the token in plain text.** Never share it or upload the contents of your SD card. Revoke a lost device's token in Home Assistant.
-
-Prefer HTTPS. Local HTTP requires explicit opt-in and sends the token unencrypted between the console and Home Assistant, even when phone pairing uses HTTPS. Only private IPv4 addresses and supported `.local` names are accepted for HTTP.
+- Configure by QR, manual entry or `servidor.json` (see [example](servidor.ejemplo.json)).
+- For QR setup, use the same trusted Wi-Fi network. Verify the complete certificate fingerprint displayed by the console against the certificate shown by the browser before entering credentials. If you cannot verify it, cancel and use manual entry.
+- After a successful connection, settings are saved beside the NRO and **Enter my home** appears on the next launch.
+- The configuration stores the token in plaintext. Never share it, screenshots of credentials, QR codes or private home profiles. Revoke a lost device's token.
+- Prefer HTTPS. Local HTTP requires explicit opt-in and sends the token unencrypted.
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| D-pad / touch | Navigate or select a tile |
-| A / B | Select or confirm / go back |
+| D-pad / touch | Navigate controls and room buttons |
+| A / B | Select or apply / go back |
 | L / R | Change tab |
-| ZL / ZR | Previous / next list page. ZL on Home restores automatic selection |
-| Y | Switch home view or toggle a favorite in a list |
-| X / − | Refresh / search all entities |
+| ZL / ZR | Previous / next page; on exterior ZL restores automatic selection for the focused metric |
+| Y | Switch exterior / interior, or favorite an accessory |
+| X / − | More actions (list) / refresh (home) / search |
 | + | Request exit |
 
-## Troubleshooting
+Accessories are filtered by supported device domains. Favorites and assigned summary readings are saved per server URL. The client refreshes states about every ten seconds outside modal controls. Devices are operated through the Home Assistant API.
 
-| Symptom | First check |
-| --- | --- |
-| Cannot resolve a `.local` host | Try the server's private IPv4 address for local HTTP. Keep the matching hostname for HTTPS. |
-| 401 | Verify the token belongs to this server and has not been revoked. |
-| TLS error | Check the console clock, hostname and certificate chain. For a private CA, add its trusted root to `romfs/cacert.pem` before building. |
-| QR page won't open | Check Wi-Fi client isolation and generate a fresh QR. No router port forwarding is required. |
-| Missing NRO | Read the last build error and check `dist/switch/HomeNX2/` in the project directory. |
+## Desktop development
 
-[Build and test on Linux](docs/development.md) · [Report a bug](https://github.com/amariscalc/HomeNX2/issues)
-
-Include the version, platform, steps and sanitized error text. Remove tokens, QR codes, home layouts, personal names and private URLs from reports.
+See [build and test instructions](docs/development.md). Report bugs with the version, platform, reproduction steps and sanitized log text. Never include a real token, QR, private address or home layout.
 
 ## Credits
 
-Created by [Alberto Antonio Mariscal Casado](https://github.com/amariscalc). Independent community project, unaffiliated with Nintendo and Home Assistant.
-
-Thanks to [ounce-devkit](https://github.com/ouncebrew/ounce-devkit), SDL2, curl, Mbed TLS, Project Nayuki's QR Code generator, nlohmann/json, stb and Outfit. See the [third-party notices](docs/development.md#third-party-notices).
+Created by [Alberto Antonio Mariscal Casado](https://github.com/amariscalc). Independent community project, not affiliated with Nintendo or Home Assistant. Thanks to ounce-devkit, SDL2, curl, Mbed TLS, Project Nayuki's QR Code generator, nlohmann/json, stb and Outfit. See licenses in `vendor/`.

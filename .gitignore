@@ -11,11 +11,8 @@ exit.log
 favorites-*.json
 HomeNX2-CasaHolo.json
 
-__pycache__/
-*.pyc
-.env*
-*.key
-*.p12
-.DS_Store
-*.zip
+servidor.json.tmp
+
 .venv/
+__pycache__/
+*.log

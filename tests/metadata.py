@@ -7,7 +7,7 @@ def inspect_nacp(b):
     assert len(b)==0x4000
     assert field(0,512)=='HomeNX2'
     assert field(512,256)=='Alberto Antonio Mariscal Casado'
-    assert field(0x3060,16)=='0.4.0'
+    assert field(0x3060,16)=='0.4.8'
     print('OK',field(0,512),field(512,256),field(0x3060,16))
 if __name__=='__main__':
     data=Path(sys.argv[1]).read_bytes()

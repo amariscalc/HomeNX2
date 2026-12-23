@@ -9,6 +9,7 @@ extern "C" {
 #include <mbedtls/oid.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/version.h>
 #include <mbedtls/x509_crt.h>
 
 // One ephemeral certificate per pairing window. Socket ownership stays with FD.
@@ -90,7 +91,12 @@ struct PairTLS {
       return false;
     unsigned char der[1536];
     int n = mbedtls_x509write_crt_der(&writer, der, sizeof der, rng, &drbg);
-    if (n <= 0 || mbedtls_sha256_ret(der + sizeof der - n, n, digest, 0) ||
+    if (n <= 0 ||
+#if MBEDTLS_VERSION_MAJOR >= 3
+        mbedtls_sha256(der + sizeof der - n, n, digest, 0) ||
+#else
+        mbedtls_sha256_ret(der + sizeof der - n, n, digest, 0) ||
+#endif
         mbedtls_x509_crt_parse_der(&cert, der + sizeof der - n, n) ||
         mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_SERVER,
                                     MBEDTLS_SSL_TRANSPORT_STREAM,

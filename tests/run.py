@@ -15,6 +15,10 @@ class HA(http.server.BaseHTTPRequestHandler):
                     dict(entity_id="light.test",state=HA.state,attributes={"friendly_name":"Salón"})])
     def do_POST(self):
         assert self.headers["Authorization"]=="Bearer fixture"
+        if self.path=="/api/template":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.reply([])
+            return
         assert self.path=="/api/services/light/turn_"+("off" if HA.state=="on" else "on")
         assert json.loads(self.rfile.read(int(self.headers["Content-Length"])))=={"entity_id":"light.test"}
         HA.state="off" if HA.state=="on" else "on"

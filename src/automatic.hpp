@@ -107,25 +107,29 @@ struct Overview {
   }
 };
 void schematic(const Overview &o) {
-  if (!dash.inside)
+  if (!dash.inside) {
     house(o.lights.on);
-  else {
-    for (int i = 0; i < 6; i++) {
-      int x = 455 + (i % 2) * 236, y = 178 + 117 * (i / 2) + (i % 2) * 43;
-      int edge = dash.tile == i ? mint : 0x398ac1;
-      auto tile = [&](int dy, int fill) {
-        quad({x - 139, y + 12 + dy}, {x - 86, y - 75 + dy},
-             {x + 139, y - 12 + dy}, {x + 86, y + 75 + dy}, fill, edge);
-      };
-      tile(10, 0x0b2548);
-      tile(0, dash.tile == i ? 0x125566 : 0x113869);
-      label(x - 77, y - 6, o.title(i), 16, 153, white);
-      label(x - 68, y + 21, o.value(i), 19, 137, mint);
-    }
+    label(400,561,tr("Vista ilustrativa","Illustrative view"),17,230,muted);
+    return;
   }
-  label(400, 561, tr("Vista ilustrativa", "Illustrative view"), 17, 230, muted);
-  if (o.lights.total) {
-    label(616, 561, tr("Luces   ", "Lights   ") + o.lights.count(), 17, 205,
-          o.lights.on ? amber : muted);
+  SDL_Rect dest{368,94,408,306};
+  if(interiorArt) SDL_RenderCopy(r,interiorArt,nullptr,&dest);
+  else if(houseArt) SDL_RenderCopy(r,houseArt,nullptr,&dest);
+  auto groups=dash.roomGroups();
+  int page=std::clamp(dash.interiorPage,0,std::max(0,int((groups.size()+5)/6)-1));
+  for(int j=0;j<6 && page*6+j<(int)groups.size();j++) {
+    auto &g=groups[page*6+j]; int x=296+j%3*186,y=406+j/3*52;
+    bool focus=dash.tile==9+page*6+j;
+    rect(x,y,178,46,focus?mint:0x29465e,11);
+    if(!focus) rect(x+2,y+2,174,42,0x142e49,9);
+    label(x+11,y+20,g.name,16,155,focus?navy:white);
+    label(x+11,y+37,g.state+(g.state=="1"?tr(" accesorio"," device"):tr(" accesorios"," devices")),13,155,focus?navy:muted);
   }
+  if(groups.empty()) label(315,460,tr("No hay estancias con accesorios","No rooms with accessories"),20,530,muted);
+  if(groups.size()>6) {
+    rect(296,516,92,34,0x142e49,8);label(324,540,"<",22,50,mint);
+    rect(762,516,92,34,0x142e49,8);label(790,540,">",22,50,mint);
+    label(530,540,std::to_string(page+1)+" / "+std::to_string((groups.size()+5)/6),20,120,muted);
+  }
+  label(367,574,tr("Estancias de Home Assistant · Vista ilustrativa","Home Assistant rooms · Illustrative view"),16,500,muted);
 }

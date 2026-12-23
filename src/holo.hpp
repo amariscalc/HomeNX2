@@ -111,7 +111,7 @@ void drawHolo() {
       seen += !state(id).empty();
     }
   rect(29, 84, 1142, 502, 0x091b36, 25);
-  if (!holo.active)
+  if (dash.inside || !holo.active)
     schematic(overview);
   else
     for (auto &s : holo.views[dash.inside ? 1 : 0]) {
@@ -163,33 +163,18 @@ void drawHolo() {
         226, mint);
   label(50, 224, clock, 76, 250);
   label(56, 260, date, 21, 210, muted);
-  string names[] = {tr("Alertas", "Alerts"), tr("En casa", "At home"),
-                    tr("Aires", "A/C")};
-  string counts[] = {
-      alerts || (contacts && checked == contacts) ? std::to_string(alerts)
-                                                  : "—",
-      seen && seen == int(holo.people.size()) ? std::to_string(home) : "—",
-      known && known == units
-          ? std::to_string(ac) + " / " + std::to_string(units)
-          : "—"};
-  for (int i = 0; i < 3; i++) {
-    if (!holo.active) {
-      if (i == 0)
-        alerts = overview.alerts.on;
-      if (i >= int(overview.groups.size())) {
-        if (i == 0)
-          label(58, 335, tr("Sin resumen", "No summary"), 22, 210, muted);
-        break;
-      }
-      names[i] = overview.groups[i].title;
-      counts[i] = overview.groups[i].count();
-    }
-    int y = 293 + 60 * i;
-    int tint = i == 0 && alerts ? red : i == 1 ? mint : cyan;
-    rect(50, y, 226, 48, 0x142c4a, 16);
-    rect(65, y + 19, 10, 10, tint, 5);
-    label(89, y + 31, names[i], 20, 115);
-    label(187, y + 31, counts[i], counts[i].size() > 7 ? 14 : 18, 88, tint);
+  string names[] = {tr("Alertas","Alerts"),tr("En casa","At home"),tr("Luces","Lights")};
+  alerts=int(activeAlerts(dash.all).size());
+  string counts[]={std::to_string(alerts),overview.people.count(),overview.lights.count()};
+  for(int i=0;i<3;i++) {
+    int y=293+60*i, tint=i==0 && alerts?red:i==1?mint:i==2 && overview.lights.on?amber:cyan;
+    bool focus=dash.tile==6+i;
+    rect(50,y,226,48,focus?mint:0x29465e,15);
+    rect(53,y+3,220,42,0x142c4a,13);
+    rect(65,y+19,10,10,tint,5);
+    label(83,y+30,names[i],19,95);
+    label(184,y+30,counts[i],counts[i].size()>7?13:17,65,tint);
+    label(253,y+30,">",17,17,mint);
   }
   rect(50, 505, 226, 50, 0x183f5f, 18);
   label(71, 538, "Y     " + string(dash.inside ? "INTERIOR" : "EXTERIOR"), 20,
@@ -203,7 +188,7 @@ void drawHolo() {
     rect(878, y + 3, 286, 72, 0x132d4f, 16);
     if (!holo.active || !dash.slots[i].empty()) {
       auto title = overview.title(i), value = overview.value(i);
-      label(898, y + 29, title, 18, 247, tint);
+      label(898, y + 29, title, title.size() > 25 ? 15 : 18, 247, tint);
       label(898, y + 60, value, value.size() > 16 ? 18 : 24, 247);
       continue;
     }

@@ -11,18 +11,27 @@ inline int stopTransfer(void *, curl_off_t, curl_off_t, curl_off_t,
 #include <arpa/inet.h>
 #include <fstream>
 #include <memory>
+#include <unordered_map>
 #include <netdb.h>
 using std::string;
 using std::vector;
 using J = nlohmann::json;
 struct Entity {
   string id, name, state, unit, kind = "", temp = "";
+  J attrs = J::object();
+  string area, floor;
+  string service;
+  J params = J::object();
+  string domain() const { return id.substr(0, id.find('.')); }
   bool control() const {
-    auto d = id.substr(0, id.find('.'));
-    return (state == "on" || state == "off") &&
-           (d == "light" || d == "switch" || d == "fan" ||
-            d == "input_boolean");
+    if (state == "unavailable" || state == "unknown") return false;
+    auto d = domain();
+    return d == "light" || d == "switch" || d == "fan" ||
+      d == "input_boolean" || d == "climate" || d == "cover" ||
+      d == "media_player" || d == "vacuum" || d == "scene" ||
+      d == "automation" || d == "script";
   }
+
 };
 using Items = vector<Entity>;
 inline string str(const J &j, const char *k, string alt = "") {
@@ -45,6 +54,7 @@ inline Items parse(const J &data) {
                    state,
                    a == row.end() ? "" : str(*a, "unit_of_measurement")});
     if (a != row.end() && a->is_object()) {
+      out.back().attrs = *a;
       out.back().kind = str(*a, "device_class");
       auto t = a->find("current_temperature");
       if (id.rfind("weather.", 0) == 0)
@@ -252,6 +262,11 @@ struct Api {
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
     if (code != 200)
       throw std::runtime_error(stage + " / HTTP " + std::to_string(code));
+    if (path == "/api/template") {
+      auto parsed = J::parse(response.data, nullptr, false);
+      if (parsed.is_discarded()) throw std::runtime_error("AREAS / JSON");
+      return parsed;
+    }
     if (!body.empty())
       return nullptr;
     auto parsed = J::parse(response.data, nullptr, false);
@@ -270,11 +285,25 @@ struct Api {
       throw std::runtime_error("STATES / JSON");
     return parse(data);
   }
+  void areas(Items &items) const {
+    // HA resolves entity-level and device-level area assignments.
+    const string tpl = R"HA({%- set ns = namespace(rows=[]) -%}
+{%- for a in areas() -%}
+{%- set ns.rows = ns.rows + [{'id': a, 'name': area_name(a), 'floor': floor_name(floor_id(a)) if floor_id is defined and floor_id(a) else '', 'entities': area_entities(a)}] -%}
+{%- endfor -%}{{ ns.rows | to_json }})HA";
+    auto rows = request("/api/template", J{{"template",tpl}}.dump());
+    if (!rows.is_array()) throw std::runtime_error("AREAS / JSON");
+    std::unordered_map<string,std::pair<string,string>> map;
+    for (auto &r: rows) if(r.is_object() && r.contains("entities") && r["entities"].is_array())
+      for(auto &id:r["entities"]) if(id.is_string()) map[id.get<string>()]={str(r,"name",str(r,"id")),str(r,"floor")};
+    for(auto &e:items) if(auto it=map.find(e.id);it!=map.end()) {e.area=it->second.first;e.floor=it->second.second;}
+  }
   void change(const Entity &e) const {
     if (!e.control())
       throw std::runtime_error("Solo lectura");
-    request("/api/services/" + e.id.substr(0, e.id.find('.')) +
-                (e.state == "on" ? "/turn_off" : "/turn_on"),
-            J{{"entity_id", e.id}}.dump());
+    J body = e.params;
+    body["entity_id"] = e.id;
+    request("/api/services/" + e.domain() + "/" +
+            (e.service.empty() ? (e.state == "on" ? "turn_off" : "turn_on") : e.service), body.dump());
   }
 };

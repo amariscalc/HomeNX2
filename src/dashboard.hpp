@@ -2,12 +2,13 @@
 #include "api.hpp"
 #include <cctype>
 #include <sstream>
+#include <map>
 #include <unordered_map>
 enum Tab {
   Summary,
+  Rooms,
   Favorites,
   Controls,
-  Energy,
   Climate,
   Everything,
   TabCount
@@ -50,13 +51,39 @@ inline bool climate(const Entity &e) {
          (domain(e, "sensor") && (e.kind == "temperature" || e.unit == "°C" ||
                                   e.unit == "°F" || e.kind == "humidity"));
 }
+inline bool accessory(const Entity &e) {
+  auto d=e.domain();
+  return d=="light" || d=="switch" || d=="climate" || d=="cover" || d=="fan" || d=="media_player" || d=="vacuum";
+}
+inline bool alertEntity(const Entity &e) {
+  if(accessory(e) && e.state=="unavailable") return true;
+  if(domain(e,"binary_sensor") && e.state=="on") {
+    for(auto k:{"door","window","garage_door","opening","smoke","gas","moisture","carbon_monoxide","battery","problem","safety"}) if(e.kind==k) return true;
+  }
+  if(domain(e,"sensor") && e.kind=="battery" && e.unit=="%" && available(e)) {
+    try { size_t n=0; double v=std::stod(e.state,&n); return n==e.state.size() && v>=0 && v<=15; } catch(...) {}
+  }
+  return false;
+}
+inline Items activeAlerts(const Items &all) { Items out; for(auto &e:all) if(alertEntity(e)) out.push_back(e); return out; }
+// Shared data for selectable summary buttons.
+inline Items summaryEntries(const Items &all,int kind) {
+  if(kind==0) return activeAlerts(all);
+  Items out;
+  for(auto &e:all) if(domain(e,kind==1?"person":"light")) out.push_back(e);
+  std::stable_sort(out.begin(),out.end(),[](auto &a,auto &b){return a.name<b.name;});
+  return out;
+}
 struct Dashboard {
   Tab tab = Summary;
   Items all;
   vector<string> fav;
-  string filename, query, draft;
+  string filename, query, draft, room;
+  bool areasOk = false;
+  static string roomKey(const Entity &e) { return e.area.empty()?"Sin asignar / Unassigned":(e.floor.empty()?e.area:e.floor+" / "+e.area); }
   bool inside = false, failed = false;
-  int tile = 0, assign = -1;
+  int tile = 0, assign = -1, interiorPage = 0;
+  bool roomFromInterior = false;
   vector<string> slots = vector<string>(6);
   void save() {
     std::ofstream out(filename);
@@ -108,6 +135,18 @@ struct Dashboard {
       fav.erase(it);
     save();
   }
+  Items roomGroups() const {
+    Items out;
+        std::map<string,Entity> groups;
+        for(auto &e:all) {
+          if(!accessory(e)) continue;
+          auto k=roomKey(e); auto &g=groups[k];
+          g.id="room."+k; g.name=e.area.empty()?"Sin asignar / Unassigned":(e.floor.empty()?e.area:e.floor+" · "+e.area);
+          g.state=std::to_string(g.attrs.value("count",0)+1); g.attrs["count"]=std::stoi(g.state); g.unit="";
+        }
+        for(auto &[k,g]:groups) out.push_back(g);
+    return out;
+  }
   Items select() const {
     Items out;
     if (tab == Summary)
@@ -116,22 +155,31 @@ struct Dashboard {
       for (auto &id : fav) {
         auto it = std::find_if(all.begin(), all.end(),
                                [&](auto &e) { return e.id == id; });
-        if (it != all.end())
+        if (it != all.end() && accessory(*it))
           out.push_back(*it);
+      }
+      return out;
+    }
+    if (tab == Rooms) {
+      if (room.empty()) {
+        out=roomGroups();
+      } else {
+        for(auto &e:all) if(accessory(e) && roomKey(e)==room) out.push_back(e);
+        std::stable_sort(out.begin(),out.end(),[](auto &a,auto &b){return a.control()>b.control();});
       }
       return out;
     }
     auto term = normalized(query);
     for (auto &e : all) {
+      if (!accessory(e) && !(assign>=0 && (climate(e)||energy(e)))) continue;
       if (tab == Everything) {
         if (term.empty() ||
             normalized(e.name + " " + e.id).find(term) != string::npos)
           out.push_back(e);
         continue;
       }
-      if (!available(e))
-        continue;
-      if ((tab == Controls && e.control()) || (tab == Energy && energy(e)) ||
+      
+      if ((tab == Controls && accessory(e)) || 
           (tab == Climate && climate(e)))
         out.push_back(e);
     }

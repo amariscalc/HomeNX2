@@ -12,6 +12,9 @@
 #include "profile.hpp"
 #include "shutdown.hpp"
 #include <SDL2/SDL.h>
+#include <sys/stat.h>
+#include <cstdio>
+#include <cmath>
 Pairing pairer;
 SDL_Renderer *display;
 SDL_Surface *canvas;
@@ -70,6 +73,7 @@ string localError(string v) {
 
 SDL_Renderer *r;
 SDL_Texture *art;
+SDL_Texture *houseArt = nullptr, *interiorArt = nullptr;
 stbtt_fontinfo font;
 constexpr int mint = 0x5ff6c5, white = 0xf6f8ff, navy = 0x03122c,
               panel = 0x172842;
@@ -140,9 +144,35 @@ string keyname(int i) {
   return string(1, caps ? toupper(keys[i]) : keys[i]);
 }
 int pos = 0, menu = 0;
+bool savedServer = false;
+bool hasSavedServer() {
+  try { Api::load(CFG, ROOT "cacert.pem"); return true; }
+  catch (...) { return false; }
+}
+bool saveServer(const Api &api) {
+#ifdef __SWITCH__
+  mkdir("sdmc:/switch/HomeNX2", 0700);
+#endif
+  const string tmp = string(CFG) + ".tmp";
+  J data = {{"url", api.url}, {"token", api.token},
+            {"permitir_http", api.url.starts_with("http://")}};
+  std::ofstream out(tmp, std::ios::trunc);
+  if (!out) return false;
+#ifndef __SWITCH__
+  chmod(tmp.c_str(), 0600);
+#endif
+  out << data.dump(2) << '\n';
+  out.close();
+  if (!out || std::rename(tmp.c_str(), CFG) != 0) {
+    std::remove(tmp.c_str()); return false;
+  }
+  return true;
+}
 Items items;
 Dashboard dash;
 void showTab(Tab t, string id = "") {
+  if(t!=dash.tab) dash.roomFromInterior=false;
+  if(t != dash.tab) dash.room.clear();
   dash.tab = t;
   items = dash.select();
   pos = 0;
@@ -163,7 +193,7 @@ struct Job {
   Items result;
   string error;
   Entity action;
-  bool initial = false, probe = false;
+  bool initial = false, probe = false, areasOk = false;
   Api api;
 };
 Job job;
@@ -183,6 +213,8 @@ int work(void *) {
     }
     if (!shuttingDown.load())
       job.result = job.api.states();
+    job.areasOk=false;
+    if (!shuttingDown.load()) try { job.api.areas(job.result); job.areasOk=true; } catch (...) {}
   } catch (const std::runtime_error &e) {
     job.error = e.what();
   } catch (const std::bad_alloc &) {
@@ -197,7 +229,7 @@ void start(bool initial = false, Entity action = {}) {
   if (worker)
     return;
   job.initial = initial;
-  job.probe = screen == Setup;
+  job.probe = screen == Setup || screen == Home;
   job.action = action;
   job.error.clear();
   message.clear();
@@ -207,6 +239,8 @@ void start(bool initial = false, Entity action = {}) {
     message = "No se pudo iniciar la tarea";
   dirty = true;
 }
+void restoreClimate();
+string climatePending;
 void poll() {
   if (screen == Pair) {
     try {
@@ -231,17 +265,25 @@ void poll() {
     last = SDL_GetTicks();
     message = job.error;
     if (message.empty()) {
+      if (screen != Live && climatePending.empty() && !job.initial) {
+        if (!saveServer(job.api)) message = tr("No se pudo guardar el servidor", "Could not save server");
+        savedServer = hasSavedServer();
+      }
       string id = items.empty() ? "" : items[pos].id;
-      if (screen != Live)
+      if (screen != Live && climatePending.empty())
         holo.load(pref.substr(0, pref.find_last_of('/') + 1) +
                   "HomeNX2-CasaHolo.json");
-      if (screen != Live)
+      if (screen != Live && climatePending.empty())
         dash.open(job.api.url, pref.substr(0, pref.find_last_of('/') + 1));
       dash.all = std::move(job.result);
+      dash.areasOk=job.areasOk;
       holo.match(dash.all);
       screen = Live;
       showTab(dash.tab, id);
+      dash.interiorPage=std::clamp(dash.interiorPage,0,std::max(0,int((dash.roomGroups().size()+5)/6)-1));
+      if(dash.tile>=9+int(dash.roomGroups().size())) dash.tile=0;
     }
+    if(!climatePending.empty()) restoreClimate();
   }
   if (screen == Live && !worker && message.empty() &&
       SDL_GetTicks() - last > 10000)
@@ -263,6 +305,132 @@ int picture(const Entity &e) {
   return -1;
 }
 #include "summary.hpp"
+#include "actions.hpp"
+int actionPos=0;
+bool adjusting=false;
+double adjustValue=0;
+void setAdjustment(const Action &a,double v) {
+  adjustValue=std::clamp(a.lo+std::round((v-a.lo)/a.step)*a.step,a.lo,a.hi);
+}
+
+Entity selectedAction;
+bool fromSummary=false;
+int summaryPopup=-1, popupPos=0;
+bool climatePanel() {return screen==Confirm && selectedAction.domain()=="climate";}
+int climateSlider(const vector<Action> &opts) {return !opts.empty() && opts[0].step>0?0:-1;}
+void initClimate(const Entity &e,bool resetFocus=true) {
+  selectedAction=e; adjusting=false; screen=Confirm;
+  auto opts=actions(e);
+  if(resetFocus) actionPos=0;
+  actionPos=std::clamp(actionPos,0,std::max(0,int(opts.size())-1));
+  if(climateSlider(opts)==0) setAdjustment(opts[0],opts[0].params[opts[0].field].get<double>());
+}
+void restoreClimate() {
+  string id=climatePending; climatePending.clear();
+  for(auto &e:dash.all) if(e.id==id && !actions(e).empty()) {initClimate(e,false);return;}
+}
+void applyClimate(const Action &a) {
+  auto cmd=selectedAction; cmd.service=a.service; cmd.params=a.params;
+  if(a.step>0) cmd.params[a.field]=adjustValue;
+  climatePending=selectedAction.id; start(false,cmd);
+  if(!worker) restoreClimate();
+}
+void openSummaryPopup(int kind) {summaryPopup=kind;popupPos=0;dirty=true;}
+int roomCount() {return int(dash.roomGroups().size());}
+int summaryFocusCount() {return dash.inside?9+roomCount():9;}
+void openInteriorRoom(int i) {
+  auto groups=dash.roomGroups();
+  if(i<0 || i>=int(groups.size())) return;
+  showTab(Rooms); dash.room=groups[i].id.substr(5); dash.roomFromInterior=true; showTab(Rooms);
+}
+string stateText(const Entity &e) {
+  if(e.state=="home") return tr("En casa","At home");
+  if(e.state=="not_home") return tr("Fuera","Away");
+  if(e.state=="on") return tr("Encendida","On");
+  if(e.state=="off") return tr("Apagada","Off");
+  if(!available(e)) return tr("No disponible","Unavailable");
+  return e.state;
+}
+string climateActionLabel(const Action &a) {
+  if(a.service=="set_hvac_mode") {
+    if(a.name=="cool") return tr("Frío","Cool");
+    if(a.name=="heat") return tr("Calor","Heat");
+    if(a.name=="off") return tr("Apagado","Off");
+    if(a.name=="auto" || a.name=="heat_cool") return tr("Automático","Auto");
+    if(a.name=="dry") return tr("Seco","Dry");
+    if(a.name=="fan_only") return tr("Ventilador","Fan only");
+  }
+  if(a.service=="set_fan_mode") return tr("Vent. · ","Fan · ")+a.name;
+  if(a.service=="set_preset_mode") return tr("Perfil · ","Preset · ")+a.name;
+  if(a.service=="set_swing_mode") return tr("Aleta · ","Swing · ")+a.name;
+  if(a.service=="set_swing_horizontal_mode") return tr("Aleta H · ","H swing · ")+a.name;
+  return a.name;
+}
+bool climateActive(const Action &a) {
+  if(a.service=="set_hvac_mode") return selectedAction.state==a.name;
+  for(auto field:{"fan_mode","preset_mode","swing_mode","swing_horizontal_mode"})
+    if(a.params.contains(field)) return str(selectedAction.attrs,field)==a.name;
+  return false;
+}
+string degrees(double v) {
+  char b[32]; snprintf(b,sizeof b,std::abs(v-std::round(v))<0.001?"%.0f°":"%.1f°",v);return b;
+}
+void drawClimate() {
+  auto opts=actions(selectedAction); int slider=climateSlider(opts), first=slider==0?1:0;
+  rect(145,82,910,522,mint,24);rect(148,85,904,516,navy,22);
+  label(175,133,selectedAction.name,32,860);
+  Action currentMode{selectedAction.state,"set_hvac_mode"};
+  string current=tr("Climatización","Climate")+" · "+climateActionLabel(currentMode);
+  if(selectedAction.attrs.contains("current_temperature") && selectedAction.attrs["current_temperature"].is_number())
+    current+="   ·   "+tr("Actual ","Current ")+degrees(selectedAction.attrs["current_temperature"].get<double>());
+  label(175,163,current,20,840,cyan);
+  if(slider==0) {
+    auto &a=opts[0]; bool focus=actionPos==0;
+    rect(171,180,858,130,focus?mint:0x29465e,16);rect(174,183,852,124,panel,14);
+    label(194,213,tr("Temperatura objetivo","Target temperature"),22,380,muted);
+    label(193,268,degrees(adjustValue),44,170,mint);
+    rect(371,242,454,10,0x405972,5);
+    int fill=int(454*(adjustValue-a.lo)/(a.hi-a.lo));
+    if(fill>0) rect(371,242,fill,10,mint,5);
+    rect(364+fill,233,16,28,white,8);
+    label(370,285,degrees(a.lo),17,100,muted);label(780,285,degrees(a.hi),17,70,muted);
+    rect(850,222,155,61,focus?mint:0x205451,12);
+    label(870,261,tr("A Aplicar","A Apply"),22,126,focus?navy:mint);
+  }
+  int top=slider==0?322:190, rows=slider==0?4:7, count=rows*4;
+  int page=std::max(0,actionPos-first)/count, n=int(opts.size())-first;
+  label(175,top+21,tr("Modos y ajustes","Modes and settings"),21,500,cyan);
+  if(n>count) {label(700,top+21,"ZL  <    "+std::to_string(page+1)+" / "+std::to_string((n+count-1)/count)+"    >  ZR",18,320,muted);}
+  for(int j=0;j<count && first+page*count+j<(int)opts.size();j++) {
+    int i=first+page*count+j, x=172+j%4*215,y=top+31+j/4*49;
+    bool focus=i==actionPos, active=climateActive(opts[i]);
+    rect(x,y,207,42,focus?mint:active?0x205451:panel,10);
+    label(x+10,y+27,climateActionLabel(opts[i]),17,177,focus?navy:active?mint:white);
+    if(active) rect(x+190,y+14,9,9,focus?navy:mint,5);
+  }
+  string hint=worker?tr("Actualizando…","Refreshing…"):message.empty()?tr("↑ ↓ Elegir   ← → Ajustar / elegir   A Aplicar   B Volver","↑ ↓ Select   ← → Adjust / select   A Apply   B Back"):localError(message);
+  label(175,585,hint,18,850,message.empty()?muted:amber);
+}
+
+bool directAction(const Entity &e) {
+  auto a=actions(e);
+  if(a.empty()) return false;
+  if(e.domain()=="climate") {initClimate(e);return true;}
+  if(quickToggle(e)) {
+    auto cmd=e; cmd.service=a.front().service; cmd.params=a.front().params;
+    start(false,cmd); return true;
+  }
+  for(int i=0;i<(int)a.size();++i) if(a[i].step>0) {
+    selectedAction=e; actionPos=i; adjusting=true; fromSummary=false; screen=Confirm;
+    setAdjustment(a[i],a[i].params[a[i].field].get<double>()); return true;
+  }
+  return false;
+}
+void openActions(const Entity &e, bool summary=false) {
+  if(actions(e).empty()) return;
+  if(e.domain()=="climate") {initClimate(e);fromSummary=summary;return;}
+  selectedAction=e; actionPos=0; adjusting=false; fromSummary=summary; screen=Confirm;
+}
 void draw() {
   color(navy);
   SDL_RenderClear(r);
@@ -271,13 +439,16 @@ void draw() {
     rect(0, 125, 480, 460, navy);
     label(49, 219, tr("Conecta", "Connect"), 77, 420);
     label(49, 302, tr("tu casa", "your home"), 74, 430);
-    for (int i = 0; i < 2; ++i) {
-      rect(52, 376 + 107 * i, 417, 89, menu == i ? mint : panel, 17);
-      label(86, 432 + 107 * i,
-            i ? tr("Probar demo", "Try Demo")
-              : tr("Configurar servidor", "Configure Server"),
-            31, 370, menu == i ? navy : white);
+    int count = savedServer ? 3 : 2;
+    int top = savedServer ? 330 : 376, step = savedServer ? 77 : 107;
+    for (int i = 0; i < count; ++i) {
+      rect(52, top + step * i, 417, savedServer ? 65 : 89, menu == i ? mint : panel, 17);
+      string name = savedServer && i == 0 ? (worker ? tr("Conectando…", "Connecting…") : tr("Entrar en mi casa", "Enter my home"))
+          : i == count - 1 ? tr("Probar demo", "Try Demo")
+          : savedServer ? tr("Cambiar servidor", "Change server") : tr("Configurar servidor", "Configure Server");
+      label(76, top + step * i + (savedServer ? 43 : 56), name, 29, 370, menu == i ? navy : white);
     }
+    if (!message.empty()) label(52, 580, localError(message), 18, 420, 0xffbb95);
     rect(50, 597, 379, 57, panel, 18);
     rect(444, 605, 371, 45, navy, 14);
     label(462, 634, "Alberto Antonio Mariscal Casado", 20, 350, 0xc0cee3);
@@ -341,7 +512,7 @@ void draw() {
   } else if (screen == Setup) {
     img({0, 0, 1199, 650}, {0, 0, 1200, 675});
     rect(22, 118, 552, 509, navy, 24);
-    label(449, 156, "0.4.0", 18, 110, mint);
+    label(449, 156, "0.4.8", 18, 110, mint);
     label(52, 203, tr("Configurar servidor", "Configure Server"), 43, 515);
     string choices[] = {
         addr,
@@ -349,7 +520,7 @@ void draw() {
             (secret.empty() ? tr("Token de acceso", "Access token")
                             : "   (" + std::to_string(secret.size()) + ")"),
         worker ? tr("Conectando…", "Connecting…")
-               : tr("Conectar una vez", "Connect once"),
+               : tr("Conectar y guardar", "Connect and save"),
         tr("Cargar servidor.json", "Load servidor.json")};
     for (int i = 0; i < 4; i++) {
       rect(52, 230 + i * 71, 505, 60, field == i ? mint : panel, 14);
@@ -363,8 +534,8 @@ void draw() {
       label(875, 639, "A   Select        B   Back", 24, 320);
     }
     label(52, 608,
-          message.empty() ? tr("La entrada manual se borra al salir.",
-                               "Manual entries expire on exit.")
+          message.empty() ? tr("El token se guarda en la tarjeta SD.",
+                               "Token is saved on the SD card.")
                           : localError(message),
           19, 518, message.empty() ? white : 0xffbb95);
   } else if (screen == Typing || screen == Find) {
@@ -403,20 +574,21 @@ void draw() {
       }
     } else
       nav();
-    if (screen == Live && dash.tab == Summary)
+    if ((screen == Live || screen == Confirm) && dash.tab == Summary)
       summary();
     else {
       if (screen != Demo) {
         label(36, 136,
               dash.assign >= 0 ? tr("Indicador ", "Metric ") +
                                      std::to_string(dash.assign + 1)
-                               : titleFor(dash.tab),
+                               : (dash.tab == Rooms && !dash.room.empty() ? dash.room : titleFor(dash.tab)),
               34, 412);
         if (dash.tab == Everything)
           label(451, 132,
                 dash.query.empty() ? tr("Buscar", "Search") : dash.query, 22,
                 360, mint);
       }
+      if(dash.tab==Rooms && !dash.areasOk) label(450,132,tr("Áreas no disponibles","Areas unavailable"),18,420,amber);
       int base = pos / 6 * 6;
       if (items.size() > 6)
         label(930, 135,
@@ -441,28 +613,21 @@ void draw() {
         rect(x + gap, y + gap, 370 - 2 * gap, 189 - 2 * gap, panel, 22 - gap);
         if (screen != Demo && dash.pinned(e.id))
           rect(x + 330, y + 14, 21, 21, mint, 10);
-        int pic = picture(e);
-        if (pic >= 0)
-          img(pics[pic], {x + 10, y + 11, 160, 167});
-        else {
-          rect(x + 26, y + 43, 98, 98, 0x243b59, 34);
-          label(x + 40, y + 110,
-                domain(e, "climate")         ? "AC"
-                : domain(e, "binary_sensor") ? "01"
-                                             : "HA",
-                34, 78, mint);
-        }
-        int tx = x + (pic >= 0 ? 182 : 140), width = x + 356 - tx;
-        label(tx, y + 72, e.name, e.name.size() > 13 ? 20 : 24, width);
-        if (e.control()) {
-          bool on = e.state == "on";
-          rect(tx + 5, y + 99, 78, 42, on ? mint : 0x50617d, 21);
-          rect(tx + (on ? 45 : 9), y + 103, 34, 34, white, 17);
-        } else
-          label(tx, y + 134,
-                e.temp.empty() ? e.state + " " + e.unit
-                               : e.temp + " " + e.state,
-                e.state.size() + e.unit.size() > 7 ? 23 : 37, width);
+        bool roomCard = dash.tab == Rooms && dash.room.empty();
+        auto opts=actions(e);
+        int tint=opts.empty()?cyan:mint;
+        rect(x+17,y+17,100,29,0x243b59,9);
+        label(x+25,y+38,roomCard?tr("Estancia","Room"):e.domain(),16,86,tint);
+        label(x+18,y+78,e.name,25,332);
+        string value=roomCard?e.state+tr(" dispositivos"," devices"):e.temp.empty()?e.state+" "+e.unit:e.temp+"  "+e.state;
+        label(x+18,y+123,value,32,332,e.state=="on"?amber:white);
+        rect(x+17,y+140,336,35,opts.empty()?0x243b59:0x205451,10);
+        if(!roomCard && e.domain()!="climate" && !opts.empty() && screen!=Demo && dash.assign<0 && (quickToggle(e) || std::any_of(opts.begin(),opts.end(),[](const Action &a){return a.step>0;}))) {
+          rect(x+17,y+140,200,35,0x205451,10);
+          rect(x+225,y+140,128,35,0x243b59,10);
+          label(x+29,y+164,quickToggle(e)?opts.front().name:tr("Ajustar","Adjust"),19,180,mint);
+          label(x+235,y+164,tr("Más","More"),19,110,cyan);
+        } else label(x+29,y+164,roomCard?tr("A  Abrir habitación","A  Open room"):opts.empty()?tr("Solo lectura","Read only"):tr("A  Controlar","A  Control"),19,310,tint);
       }
     }
     if (screen == Demo) {
@@ -476,16 +641,16 @@ void draw() {
                      ? tr("No se pudo guardar en SD", "Could not save to SD")
                  : worker ? tr("Actualizando…", "Refreshing…")
                  : dash.tab == Summary
-                     ? tr("A  Asignar indicador     ZL  Automático     Y  "
+                     ? (dash.inside ? tr("A  Abrir / Controlar    ZL / ZR  Estancias    Y  Exterior","A Open / Control    ZL / ZR Rooms    Y Exterior") : tr("A  Control / Asignar     ZL  Automático     Y  "
                           "Interior / Exterior",
-                          "A  Assign metric     ZL  Automatic     Y  Interior "
-                          "/ Exterior")
+                          "A  Control / Assign     ZL  Automatic     Y  Interior "
+                          "/ Exterior"))
                  : items.empty() ? ""
                                  : items[pos].name + "   /   " + items[pos].id)
               : localError(message);
       label(35, 615, hint, 18, 1120, message.empty() ? muted : amber);
       label(35, 654, tr("L / R   Vistas", "L / R   Tabs"), 19, 180, cyan);
-      label(218, 654, tr("X   Actualizar", "X   Refresh"), 19, 164);
+      label(218, 654, tr("X   Más", "X   More"), 19, 164);
       label(416, 654, tr("–   Buscar", "–   Search"), 19, 162, mint);
       label(592, 654,
             dash.tab == Summary ? tr("Y   Vista", "Y   View")
@@ -497,21 +662,60 @@ void draw() {
             19, 164);
       label(1018, 654, tr("B   Volver", "B   Back"), 19, 162);
     }
-    if (screen == Confirm) {
-      rect(238, 198, 724, 280, mint, 26);
-      rect(241, 201, 718, 274, navy, 24);
-      auto &e = items[pos];
-      label(282, 269,
-            e.state == "on" ? tr("¿Apagar?", "Turn off?")
-                            : tr("¿Encender?", "Turn on?"),
-            38, 630);
-      label(282, 322, e.name, 29, 640);
-      label(282, 359, e.id, 20, 640);
-      label(282, 430,
-            tr("A    Confirmar                 B    Cancelar",
-               "A    Confirm                 B    Cancel"),
-            26, 650, mint);
+    if (climatePanel()) drawClimate();
+    else if (screen == Confirm) {
+      auto opts=actions(selectedAction);
+      rect(220, 100, 760, 495, mint, 26);
+      rect(223, 103, 754, 489, navy, 24);
+      label(255, 151, selectedAction.name, 32, 680);
+      label(255, 185, selectedAction.state, 22, 680, cyan);
+      if(adjusting && actionPos<(int)opts.size()) {
+        auto &a=opts[actionPos];
+        label(255,255,a.name,32,680);
+        string value=a.field=="volume_level"?std::to_string(int(std::round(adjustValue*100)))+"%":J(adjustValue).dump()+(a.field=="temperature"?"°":"%");
+        label(255,325,value,48,680,mint);
+        rect(280,385,640,12,panel,6);
+        int fill=int(640*(adjustValue-a.lo)/(a.hi-a.lo));
+        if(fill>0) rect(280,385,fill,12,mint,6);
+        rect(270+fill,375,20,32,white,8);
+        label(280,450,J(a.lo).dump(),20,200);
+        label(800,450,J(a.hi).dump(),20,120);
+        label(255,568,tr("A Aplicar   B Cancelar   ← → Ajustar","A Apply   B Cancel   ← → Adjust"),23,680,mint);
+      } else {
+      int base=actionPos/8*8;
+      for(int i=0;i<8 && base+i<(int)opts.size();++i) {
+        int x=250+(i%2)*355,y=205+(i/2)*77;
+        bool focus=base+i==actionPos;
+        rect(x,y,340,65,focus?mint:panel,14);
+        label(x+18,y+42,opts[base+i].name,24,305,focus?navy:white);
+      }
+      label(255, 568, tr("A  Ejecutar     B  Cancelar", "A  Execute     B  Cancel"), 23, 680, mint);
+      }
     }
+  }
+  if(summaryPopup>=0) {
+    auto list=summaryEntries(dash.all,summaryPopup);
+    popupPos=std::min(popupPos,std::max(0,int(list.size())-1));
+    int page=popupPos/6;
+    rect(160,85,880,505,mint,24); rect(163,88,874,499,navy,22);
+    string title=summaryPopup==0?tr("Alertas","Alerts"):summaryPopup==1?tr("Presencia","Presence"):tr("Luces","Lights");
+    label(190,138,title+" · "+std::to_string(list.size()),34,800);
+    if(list.empty()) label(190,260,summaryPopup==0?tr("Sin alertas activas","No active alerts"):tr("Sin dispositivos","No devices"),28,800,mint);
+    for(int i=0;i<6 && page*6+i<(int)list.size();++i) {
+      auto &e=list[page*6+i]; int y=155+i*61; bool focus=popupPos==page*6+i;
+      rect(185,y,830,55,focus?mint:panel,12);if(focus)rect(188,y+3,824,49,panel,10);
+      label(200,y+23,e.name,22,590);
+      string details=(e.area.empty()?string(""):e.area+" · ")+(summaryPopup==0?(e.state=="unavailable"?tr("Sin conexión","Offline"):e.kind+" · "+e.state+" "+e.unit):stateText(e));
+      label(200,y+45,details,17,590,summaryPopup==0?amber:muted);
+      if(summaryPopup==2 && quickToggle(e)) {
+        rect(795,y+7,205,41,e.state=="on"?0x205451:0x29465e,11);
+        label(814,y+34,e.state=="on"?tr("Apagar","Turn off"):tr("Encender","Turn on"),20,174,mint);
+      }
+    }
+    rect(185,528,75,46,panel,10);label(212,558,"<",22,45,mint);
+    label(272,558,std::to_string(page+1)+" / "+std::to_string(std::max(1,int((list.size()+5)/6))),20,88,mint);
+    rect(345,528,55,46,panel,10);label(365,558,">",22,30,mint);
+    label(418,560,summaryPopup==2?tr("A Cambiar luz   B Cerrar","A Toggle light   B Close"):tr("B Cerrar","B Close"),22,585,mint);
   }
   SDL_RenderPresent(r);
   SDL_UpdateTexture(frame, nullptr, canvas->pixels, canvas->pitch);
@@ -533,13 +737,23 @@ enum Key {
   Pin,
   Search,
   PrevPage,
-  NextPage
+  NextPage,
+  More
 };
 void key(Key k) {
   if (k == Exit) {
     exitReason = "plus";
     shuttingDown = true;
     running = false;
+    return;
+  }
+  if(summaryPopup>=0) {
+    if(worker) return;
+    dirty=true; auto list=summaryEntries(dash.all,summaryPopup);
+    if(k==Back || (k==Accept && summaryPopup!=2)) summaryPopup=-1;
+    else if(k==Accept && summaryPopup==2 && popupPos<(int)list.size() && quickToggle(list[popupPos])) directAction(list[popupPos]);
+    else if(k==Left || k==Right || k==PrevPage || k==NextPage) popupPos=std::clamp((popupPos/6+((k==Right||k==NextPage)?1:-1))*6,0,std::max(0,int(list.size())-1));
+    else if(k==Up || k==Down) popupPos=std::clamp(popupPos+(k==Down?1:-1),0,std::max(0,int(list.size())-1));
     return;
   }
   if (worker)
@@ -553,6 +767,7 @@ void key(Key k) {
     }
     return;
   }
+  if (k == Back && screen == Live && dash.tab == Rooms && !dash.room.empty()) { bool interior=dash.roomFromInterior; dash.room.clear(); dash.roomFromInterior=false; showTab(interior?Summary:Rooms); return; }
   if (k == Back && screen == Live && dash.tab != Summary) {
     dash.assign = -1;
     dash.query.clear();
@@ -566,8 +781,9 @@ void key(Key k) {
       screen = Setup;
     } else if (screen == Typing)
       screen = Setup;
-    else if (screen == Confirm)
-      screen = Live;
+    else if (screen == Confirm) {
+      if(climatePanel()) screen=Live; else if(adjusting) adjusting=false; else screen = Live;
+    }
     else if (screen == Home) {
       exitReason = "back";
       shuttingDown = true;
@@ -600,9 +816,11 @@ void key(Key k) {
     if (k == Refresh || k == Left || k == Right)
       changeLang();
     if (k == Up || k == Down)
-      menu ^= 1;
+      menu = (menu + (k == Down ? 1 : (savedServer ? 2 : 1))) % (savedServer ? 3 : 2);
     if (k == Accept) {
-      if (menu) {
+      if (savedServer && menu == 0) {
+        start(true);
+      } else if (menu == (savedServer ? 2 : 1)) {
         screen = Demo;
         items = sample;
         if (english) {
@@ -612,8 +830,10 @@ void key(Key k) {
             items[i].name = names[i];
           items[2].state = "2.8";
         }
-      } else
+      } else {
+        message.clear();
         screen = Setup;
+      }
     }
   } else if (screen == Setup) {
     if (k == Up || k == Down)
@@ -678,14 +898,37 @@ void key(Key k) {
       } else if (v.size() < (screen == Find ? 48 : field ? 4096 : 255))
         v += keyname(letter);
     }
+  } else if (climatePanel()) {
+    auto opts=actions(selectedAction); if(opts.empty()) {screen=Live;return;}
+    int first=climateSlider(opts)==0?1:0;
+    if(first && actionPos==0 && (k==Left||k==Right)) setAdjustment(opts[0],adjustValue+(k==Left?-opts[0].step:opts[0].step));
+    else if(k==Accept) applyClimate(opts[actionPos]);
+    else if(k==Down && first && actionPos==0) actionPos=std::min(1,int(opts.size())-1);
+    else if(k==Up && first && actionPos<5) actionPos=0;
+    else {
+      int delta=k==Left?-1:k==Right?1:k==Up?-4:k==Down?4:k==PrevPage?-(first?16:28):k==NextPage?(first?16:28):0;
+      actionPos=std::clamp(actionPos+delta,0,int(opts.size())-1);
+    }
   } else if (screen == Confirm) {
+    auto opts=actions(selectedAction);
+    if(opts.empty()) {screen=Live;return;}
+    if(adjusting) {
+      auto &a=opts[actionPos];
+      if(k==Left || k==Right) setAdjustment(a,adjustValue+(k==Left?-a.step:a.step));
+      if(k==Accept) {auto e=selectedAction; e.service=a.service; e.params=a.params; e.params[a.field]=adjustValue; adjusting=false; screen=Live; start(false,e);}
+      return;
+    }
+    int delta=k==Left?-1:k==Right?1:k==Up?-2:k==Down?2:0;
+    actionPos=std::clamp(actionPos+delta,0,int(opts.size())-1);
     if (k == Accept) {
+      if(opts[actionPos].step>0) {adjusting=true; setAdjustment(opts[actionPos],opts[actionPos].params[opts[actionPos].field].get<double>());return;}
+      auto e=selectedAction; e.service=opts[actionPos].service; e.params=opts[actionPos].params;
       screen = Live;
-      start(false, items[pos]);
+      start(false, e);
     }
   } else {
     if (screen == Live) {
-      if (k == Refresh) {
+      if (k == Refresh || (k == More && dash.tab == Summary)) {
         start();
         return;
       }
@@ -701,27 +944,40 @@ void key(Key k) {
         return;
       }
       if (dash.tab == Summary) {
-        if (k == PrevPage) {
+        if (k == PrevPage && dash.tile<6 && !dash.inside) {
           dash.slots[dash.tile].clear();
           dash.save();
         }
-        if (k == Pin)
-          dash.inside = !dash.inside;
-        if (k == Left || k == Right || k == Up || k == Down)
-          dash.tile = (dash.tile + ((k == Right || k == Down) ? 1 : 5)) % 6;
+        if (k == Pin) {dash.inside=!dash.inside; if(dash.tile>=9)dash.tile=0;}
+        if(dash.inside && roomCount()>0 && (k==PrevPage || k==NextPage)) {
+          dash.interiorPage=std::clamp(dash.interiorPage+(k==NextPage?1:-1),0,std::max(0,(roomCount()+5)/6-1));
+          dash.tile=9+dash.interiorPage*6;
+        }
+        if (k == Left || k == Right || k == Up || k == Down) {
+          int count=summaryFocusCount();
+          dash.tile=(std::min(dash.tile,count-1)+((k==Right||k==Down)?1:count-1))%count;
+          if(dash.tile>=9)dash.interiorPage=(dash.tile-9)/6;
+        }
         if (k == Accept) {
+          if(dash.tile>=9) {openInteriorRoom(dash.tile-9);return;}
+          if(dash.tile>=6) {openSummaryPopup(dash.tile-6);return;}
+          Overview overview(dash);
+          string id=overview.ids[dash.tile];
+          if(holo.active && dash.slots[dash.tile].empty()) id=holo.metrics[dash.tile];
+          for(auto &e:dash.all) if(e.id==id && !actions(e).empty()) {openActions(e,true);return;}
           dash.assign = dash.tile;
           findStart();
         }
         return;
       }
+      if(k==More && !items.empty() && !(dash.tab==Rooms && dash.room.empty())) {openActions(items[pos]);return;}
       if ((k == NextPage || k == PrevPage) && !items.empty()) {
         pos = std::clamp(pos / 6 + (k == NextPage ? 1 : -1), 0,
                          int(items.size() - 1) / 6) *
               6;
         return;
       }
-      if (k == Pin && !items.empty()) {
+      if (k == Pin && !items.empty() && !(dash.tab == Rooms && dash.room.empty())) {
         string id = items[pos].id;
         dash.toggle(id);
         showTab(dash.tab, id);
@@ -745,17 +1001,26 @@ void key(Key k) {
                              : 0;
     pos = std::clamp(pos + delta, 0, int(items.size()) - 1);
     auto &e = items[pos];
-    if (k == Accept && e.control()) {
+    if(k == Accept && screen == Live && dash.tab == Rooms && dash.room.empty()) { dash.room=e.id.substr(5); showTab(Rooms); return; }
+    if (k == Accept && !actions(e).empty()) {
       if (screen == Demo)
         e.state = e.state == "on" ? "off" : "on";
-      else if (message.empty())
-        screen = Confirm;
+      else if (!directAction(e))
+        openActions(e);
     }
   }
 }
 void tap(int x, int y) {
-  if (worker)
+  if (worker) return;
+  if(summaryPopup>=0) {
+    if(y>=520 && y<590) {if(x>=185 && x<260)key(Left);else if(x>=345 && x<400)key(Right);else if(x>=418)key(Back);}
+    else if(x<160||x>1040||y<85||y>=590) key(Back);
+    else if(summaryPopup==2 && y>=155 && y<521 && x>=185 && x<1015) {
+      int i=popupPos/6*6+(y-155)/61;
+      if(i<(int)summaryEntries(dash.all,2).size()) {popupPos=i;key(Accept);}
+    }
     return;
+  }
   if (screen == Live) {
     if (y >= 14 && y < 72 && x >= 275 && x < 1169) {
       Tab t = Tab((x - 275) / 149);
@@ -770,7 +1035,7 @@ void tap(int x, int y) {
       if (x < 200)
         key(NextTab);
       else if (x < 390)
-        key(Refresh);
+        key(More);
       else if (x < 575)
         key(Search);
       else if (x < 780)
@@ -785,7 +1050,14 @@ void tap(int x, int y) {
       if (x >= 875 && x < 1171 && y >= 88 && y < 586) {
         dash.tile = (y - 88) / 83;
         key(Accept);
-      } else if (y >= 80 && y < 590 && (x >= 285 || y > 490))
+      } else if(x>=50 && x<=276 && y>=293 && y<461 && (y-293)%60<48) {
+        dash.tile=6+(y-293)/60;key(Accept);
+      } else if(dash.inside && x>=296 && x<854 && y>=406 && y<510) {
+        int i=dash.interiorPage*6+(y-406)/52*3+(x-296)/186;
+        if(i<roomCount()) {dash.tile=9+i;key(Accept);}
+      } else if(dash.inside && x>=296 && x<854 && y>=515 && y<555) {
+        if(x<400 || x>750) {dash.interiorPage=std::clamp(dash.interiorPage+(x<400?-1:1),0,std::max(0,(roomCount()+5)/6-1));if(roomCount())dash.tile=9+dash.interiorPage*6;dirty=true;}
+      } else if((x>=50 && x<=276 && y>=505 && y<555) || (!dash.inside && x>=282 && x<862 && y>=98 && y<537))
         key(Pin);
       return;
     }
@@ -794,9 +1066,30 @@ void tap(int x, int y) {
       return;
     }
   }
+  if (climatePanel()) {
+    auto opts=actions(selectedAction); int first=climateSlider(opts)==0?1:0;
+    if(first && y>=224 && y<=268 && x>=350 && x<=835) {auto &a=opts[0];actionPos=0;setAdjustment(a,a.lo+(a.hi-a.lo)*std::clamp((x-371)/454.,0.,1.));dirty=true;return;}
+    if(first && x>=850 && x<1005 && y>=222 && y<283) {actionPos=0;key(Accept);return;}
+    int top=first?322:190, count=(first?4:7)*4, page=std::max(0,actionPos-first)/count;
+    if(y>=top && y<top+30 && x>=700 && x<1030) {key(x<850?PrevPage:NextPage);return;}
+    if(y>=top+31 && y<top+31+count/4*49 && x>=172 && x<1032 && (y-top-31)%49<42 && (x-172)%215<207) {
+      int i=first+page*count+(y-top-31)/49*4+(x-172)/215;
+      if(i<(int)opts.size()){actionPos=i;key(Accept);}return;
+    }
+    if(y>=558 || x<145 || x>1055 || y<82) key(Back);
+    return;
+  }
   if (screen == Confirm) {
-    if (y > 380 && y < 463 && x > 258 && x < 930)
-      key(x < 575 ? Accept : Back);
+    if(adjusting) {
+      auto opts=actions(selectedAction); auto &a=opts[actionPos];
+      if(y>=350 && y<=430) {setAdjustment(a,a.lo+(a.hi-a.lo)*std::clamp((x-280)/640.,0.,1.));dirty=true;}
+      else if(y>=530 && y<595) key(x<600?Accept:Back);
+      return;
+    }
+    if(y>=205 && y<513 && x>=250 && x<960) {
+      int n=actionPos/8*8+(y-205)/77*2+(x-250)/355;
+      if(n<(int)actions(selectedAction).size()){actionPos=n;key(Accept);}
+    } else if(y>=530 && y<595) key(Back);
     return;
   }
   if ((screen == Pair || screen == Review) && y > 586) {
@@ -814,10 +1107,12 @@ void tap(int x, int y) {
     key(Back);
     return;
   }
-  if (screen == Home && x >= 50 && x < 474 &&
-      ((y >= 375 && y < 465) || (y >= 482 && y < 572))) {
-    menu = y >= 482;
-    key(Accept);
+  if (screen == Home && x >= 50 && x < 474) {
+    int top = savedServer ? 330 : 376, step = savedServer ? 77 : 107;
+    if (y >= top && (y-top)/step < (savedServer ? 3 : 2) && (y-top)%step < (savedServer ? 65 : 89)) {
+      menu = (y-top)/step;
+      key(Accept);
+    }
   } else if (screen == Setup && x > 50 && x < 557 && y >= 230 && y < 574) {
     field = (y - 230) / 71;
     key(Accept);
@@ -844,6 +1139,7 @@ void tap(int x, int y) {
     int i = pos / 6 * 6 + (x - 29) / 387 + 3 * ((y - 173) / 205);
     if (i < (int)items.size()) {
       pos = i;
+      if(screen==Live && dash.assign<0 && !(dash.tab==Rooms && dash.room.empty()) && (x-29)%387>=225 && (y-173)%205>=140 && !actions(items[pos]).empty()) {openActions(items[pos]);dirty=true;return;}
       key(Accept);
     }
   }
@@ -874,6 +1170,7 @@ int main(int argc, char **argv) {
   string lang;
   std::ifstream(pref) >> lang;
   english = lang == "en";
+  savedServer = hasSavedServer();
 #ifndef __SWITCH__
   signal(SIGPIPE, SIG_IGN);
 #endif
@@ -901,6 +1198,21 @@ int main(int argc, char **argv) {
   if (!art || SDL_UpdateTexture(art, nullptr, px, w * 4))
     return 6;
   stbi_image_free(px);
+  int hw, hh, hn;
+  if (auto hp = stbi_load(ROOT "house.png", &hw, &hh, &hn, 4)) {
+    houseArt = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888,
+                                 SDL_TEXTUREACCESS_STATIC, hw, hh);
+    if (houseArt && SDL_UpdateTexture(houseArt, nullptr, hp, hw * 4)) {
+      SDL_DestroyTexture(houseArt);
+      houseArt = nullptr;
+    }
+    stbi_image_free(hp);
+  }
+  if(auto hp=stbi_load(ROOT "interior.png",&hw,&hh,&hn,4)) {
+    interiorArt=SDL_CreateTexture(r,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,hw,hh);
+    if(interiorArt && SDL_UpdateTexture(interiorArt,nullptr,hp,hw*4)) {SDL_DestroyTexture(interiorArt);interiorArt=nullptr;}
+    stbi_image_free(hp);
+  }
   std::ifstream in(ROOT "Outfit.ttf", std::ios::binary);
   vector<unsigned char> data((std::istreambuf_iterator<char>(in)), {});
   if (data.empty() || !stbtt_InitFont(&font, data.data(), 0))
@@ -981,6 +1293,51 @@ int main(int argc, char **argv) {
     SDL_SaveBMP(canvas, "inside.bmp");
     running = false;
   }
+  if (argc == 2 && string(argv[1]) == "--ui-048") {
+    screen=Live; dash.areasOk=true; english=false; last=SDL_GetTicks();
+    dash.all={
+      {"light.salon","Lámpara del salón","on",""},
+      {"light.dorm","Luz del dormitorio","off",""},
+      {"light.kitchen","Luz de la cocina","on",""},
+      {"climate.ac","Aire acondicionado del salón","cool","°C","","23°"},
+      {"switch.office","Enchufe escritorio","off",""},
+      {"cover.terrace","Persiana de la terraza","closed",""},
+      {"fan.study","Ventilador","off",""},
+      {"person.alex","Alex","home",""},
+      {"person.sam","Sam","not_home",""},
+      {"binary_sensor.door","Puerta de entrada","on","","door"},
+      {"sensor.solar","Potencia solar","2.8","kW"},
+      {"sensor.energy","Consumo","0.7","kW"},
+      {"weather.outside","Exterior","cloudy","","","15°"}
+    };
+    const char *areas[]={"Salón","Dormitorio","Cocina","Salón","Despacho","Terraza","Estudio"};
+    for(int i=0;i<7;i++)dash.all[i].area=areas[i];
+    auto &ac=dash.all[3];
+    ac.attrs={{"supported_features",1|8|16|32},{"temperature",23},{"min_temp",16},{"max_temp",30},{"target_temp_step",0.5},
+      {"hvac_modes",{"off","cool","heat","auto","dry","fan_only"}},{"fan_modes",{"auto","low","high"}},
+      {"preset_modes",{"eco","comfort"}},{"swing_modes",{"on","off"}}};
+    dash.slots={"sensor.solar","sensor.energy","climate.ac","light.salon","weather.outside","light.kitchen"};
+    showTab(Summary); draw(); SDL_SaveBMP(canvas,"048-exterior.bmp");
+    tap(140,365); if(summaryPopup!=1 || summaryEntries(dash.all,1).size()!=2) return 101;
+    draw(); SDL_SaveBMP(canvas,"048-presence.bmp"); key(Back);
+    tap(140,430); if(summaryPopup!=2 || summaryEntries(dash.all,2).size()!=3) return 102;
+    draw(); SDL_SaveBMP(canvas,"048-lights.bmp"); key(Back);
+    tap(140,310); if(summaryPopup!=0) return 103;
+    draw(); SDL_SaveBMP(canvas,"048-alerts.bmp"); key(Back);
+    tap(140,530); if(!dash.inside) return 104;
+    draw(); SDL_SaveBMP(canvas,"048-interior.bmp");
+    tap(380,430); if(dash.tab!=Rooms || dash.room.empty() || items.empty()) return 105;
+    draw(); SDL_SaveBMP(canvas,"048-room.bmp"); key(Back);
+    if(dash.tab!=Summary || !dash.inside) return 106;
+    tap(960,270); if(!climatePanel() || adjusting || actionPos!=0) return 107;
+    key(Right); if(adjustValue!=23.5) return 108;
+    key(Down); if(actionPos==0 || !climatePanel()) return 109;
+    key(Up); if(actionPos!=0) return 110;
+    tap(600,244); if(adjustValue==23.5) return 111;
+    draw(); SDL_SaveBMP(canvas,"048-climate.bmp");
+    key(Back); if(screen!=Live) return 112;
+    running=false;
+  }
   if (argc == 2 && string(argv[1]) == "--auto") {
     screen = Live;
     dash.open("auto-test", "");
@@ -1042,41 +1399,37 @@ int main(int argc, char **argv) {
     key(Pin);
     draw();
     SDL_SaveBMP(canvas, "inside.bmp");
-    key(PrevTab);
-    if (items.size() != 818 || (items.size() + 5) / 6 != 137)
-      return 41;
-    key(Search);
-    dash.draft = "salon";
-    letter = 46;
-    key(Accept);
-    if (items.size() != 2)
-      return 42;
-    key(Pin);
-    key(Back);
-    key(NextTab);
-    if (items.size() != 1)
-      return 43;
-    key(NextTab);
-    if (items.size() != 3)
-      return 46;
-    key(NextTab);
-    if (items.size() != 3)
-      return 47;
-    key(NextTab);
-    if (items.size() != 2)
-      return 48;
-    key(Back);
-    key(Accept);
-    dash.draft = "solar";
-    letter = 46;
-    key(Accept);
-    key(Accept);
-    if (dash.tab != Summary || dash.reading(0) != "2,8 kW")
-      return 44;
-    dash.open("demo", "");
-    if (dash.fav.size() != 1 || dash.slots[0] != "sensor.solar")
-      return 45;
+    showTab(Everything);
+    if(items.size()!=4) return 41;
+    dash.query="salon";showTab(Everything);
+    if(items.size()!=2) return 42;
+    dash.toggle(items[0].id);showTab(Favorites);
+    if(items.size()!=1) return 43;
+    showTab(Controls);if(items.size()!=4) return 46;
+    showTab(Climate);if(items.size()!=1) return 47;
+    showTab(Rooms);if(items.size()!=1) return 48;
+    dash.query.clear();showTab(Summary);dash.inside=false;
+    key(Accept);dash.draft="solar";letter=46;key(Accept);key(Accept);
+    if(dash.tab!=Summary || dash.reading(0)!="2,8 kW") return 44;
+    dash.open("demo","");
+    if(dash.fav.size()!=1 || dash.slots[0]!="sensor.solar") return 45;
     running = false;
+  }
+  if(argc==3 && string(argv[1])=="--ui-service-048") {
+    addr=argv[2];secret="fixture";screen=Setup;field=2;key(Accept);
+    auto drain=[](){while(worker){poll();SDL_Delay(10);}};
+    drain(); if(screen!=Live || !message.empty() || !dash.areasOk) return 115;
+    tap(140,430); if(summaryPopup!=2) return 116;
+    key(Accept);drain();
+    if(summaryPopup!=2 || summaryEntries(dash.all,2)[0].state!="on" || !message.empty()) return 117;
+    key(Back);showTab(Climate);if(items.size()!=1) return 118;
+    key(Accept);if(!climatePanel())return 119;
+    key(Right);key(Accept);drain();
+    if(!climatePanel() || !message.empty() || adjustValue!=22.5) return 120;
+    key(Down);key(Right);key(Accept);drain();
+    if(!climatePanel() || !message.empty() || selectedAction.state!="heat") return 121;
+    key(Back);if(screen!=Live) return 122;
+    running=false;
   }
   if (argc == 3 && string(argv[1]) == "--fixture") {
     addr = argv[2];
@@ -1092,15 +1445,14 @@ int main(int argc, char **argv) {
     };
     drain();
     key(PrevTab);
-    if (screen != Live || items.size() != 2)
+    if (screen != Live || items.size() != 1)
       return 14;
-    key(Accept);
+    key(More);
     if (screen != Confirm)
       return 15;
     key(Back);
     if (screen != Live || worker)
       return 16;
-    key(Accept);
     key(Accept);
     drain();
     if (!message.empty() || items[0].state != "on")
@@ -1216,7 +1568,7 @@ int main(int argc, char **argv) {
     else if (b & HidNpadButton_B)
       key(Back);
     else if (b & HidNpadButton_X)
-      key(Refresh);
+      key(More);
     else if (b & HidNpadButton_AnyLeft)
       key(Left);
     else if (b & HidNpadButton_AnyRight)
@@ -1227,7 +1579,7 @@ int main(int argc, char **argv) {
       key(Down);
     HidTouchScreenState ts = {};
     hidGetTouchScreenStates(&ts, 1);
-    if (ts.count && !touched)
+    if (ts.count && (!touched || (screen==Confirm && ((adjusting && ts.touches[0].y*675/720>=350 && ts.touches[0].y*675/720<=430) || (climatePanel() && ts.touches[0].y*675/720>=224 && ts.touches[0].y*675/720<=268 && ts.touches[0].x*1200/1280>=350 && ts.touches[0].x*1200/1280<=835)))))
       tap(ts.touches[0].x * 1200 / 1280, ts.touches[0].y * 675 / 720);
     touched = ts.count > 0;
 #endif
@@ -1243,6 +1595,9 @@ int main(int argc, char **argv) {
 #ifndef __SWITCH__
       if (ev.type == SDL_MOUSEBUTTONDOWN)
         tap(ev.button.x, ev.button.y);
+      if(ev.type==SDL_MOUSEMOTION && (ev.motion.state&SDL_BUTTON_LMASK) && climatePanel() &&
+         ev.motion.y>=224 && ev.motion.y<=268 && ev.motion.x>=350 && ev.motion.x<=835)
+        tap(ev.motion.x,ev.motion.y);
 #endif
       if (ev.type == SDL_KEYDOWN && !ev.key.repeat)
         switch (ev.key.keysym.sym) {
@@ -1283,7 +1638,7 @@ int main(int argc, char **argv) {
           key(Back);
           break;
         case SDLK_x:
-          key(Refresh);
+          key(More);
           break;
         }
     }
@@ -1297,7 +1652,7 @@ int main(int argc, char **argv) {
     SDL_Delay(16);
   }
   shuttingDown = true;
-  exitLog("HomeNX2 0.4.0", true);
+  exitLog("HomeNX2 0.4.8", true);
   exitLog(exitReason);
   pairer.stop();
   exitLog("pairing closed");
@@ -1323,6 +1678,8 @@ int main(int argc, char **argv) {
     }
   }
 #endif
+  if (houseArt) SDL_DestroyTexture(houseArt);
+  if (interiorArt) SDL_DestroyTexture(interiorArt);
   SDL_DestroyTexture(art);
   SDL_DestroyRenderer(r);
   SDL_FreeSurface(canvas);

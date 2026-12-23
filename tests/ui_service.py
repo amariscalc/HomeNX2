@@ -1,0 +1,44 @@
+"""Local TLS server for summary lights and persistent climate panel."""
+from pathlib import Path
+import tempfile, ssl, threading, subprocess, http.server, json, os
+root=Path(__file__).resolve().parents[1]
+class HA(http.server.BaseHTTPRequestHandler):
+    light="off"
+    mode="cool"
+    temp=22
+    commands=[]
+    def reply(self,obj):
+        b=json.dumps(obj).encode()
+        self.send_response(200);self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b)
+    def do_GET(self):
+        assert self.headers["Authorization"]=="Bearer fixture"
+        if self.path=="/api/": self.reply({"message":"API running."});return
+        assert self.path=="/api/states"
+        self.reply([{"entity_id":"light.test","state":HA.light,"attributes":{"friendly_name":"Light"}},
+          {"entity_id":"climate.test","state":HA.mode,"attributes":{"friendly_name":"AC","temperature":HA.temp,
+           "supported_features":1,"min_temp":16,"max_temp":30,"target_temp_step":0.5,"hvac_modes":["cool","heat","off"]}}])
+    def do_POST(self):
+        assert self.headers["Authorization"]=="Bearer fixture"
+        body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path=="/api/template":
+            self.reply([{"id":"room","name":"Room","floor":"","entities":["light.test","climate.test"]}]);return
+        HA.commands.append((self.path,body))
+        if self.path=="/api/services/light/turn_on": HA.light="on"
+        elif self.path=="/api/services/climate/set_temperature": HA.temp=body["temperature"]
+        elif self.path=="/api/services/climate/set_hvac_mode": HA.mode=body["hvac_mode"]
+        else: raise AssertionError(self.path)
+        self.reply([])
+with tempfile.TemporaryDirectory() as d:
+    p=Path(d);cert=p/"cert.pem";key=p/"key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",key,"-out",cert],check=True,stderr=subprocess.DEVNULL)
+    srv=http.server.HTTPServer(("127.0.0.1",0),HA)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key);srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
+    threading.Thread(target=srv.serve_forever,daemon=True).start()
+    rom=p/"romfs";rom.mkdir()
+    for f in ("Outfit.ttf","design.png","house.png","interior.png"): (rom/f).symlink_to(root/"romfs"/f)
+    (rom/"cacert.pem").symlink_to(cert)
+    try:
+        subprocess.run([os.environ.get("HOMENX2_DESKTOP",str(root/"HomeNX2-linux")),"--ui-service-048",f"https://127.0.0.1:{srv.server_port}"],cwd=p,env=dict(os.environ,SDL_VIDEODRIVER="dummy"),check=True,timeout=25)
+        assert HA.commands==[("/api/services/light/turn_on",{"entity_id":"light.test"}),("/api/services/climate/set_temperature",{"entity_id":"climate.test","temperature":22.5}),("/api/services/climate/set_hvac_mode",{"entity_id":"climate.test","hvac_mode":"heat"})]
+        print("OK summary light and climate commands; temperature and modes stay in same panel")
+    finally: srv.shutdown()
