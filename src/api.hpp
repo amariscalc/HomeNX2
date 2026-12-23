@@ -1,6 +1,7 @@
 #pragma once
 #include "json.hpp"
 #include <algorithm>
+#include <ctime>
 #include <atomic>
 #include <curl/curl.h>
 inline std::atomic<bool> shuttingDown{false};
@@ -304,8 +305,14 @@ struct Api {
     if(e.domain()!="camera")throw std::runtime_error("Camera only");
     string bytes; request("/api/camera_proxy/"+e.id,"",&bytes);return bytes;
   }
-  J history(const Entity &e) const {
-    return request("/api/history/period?filter_entity_id="+e.id+"&minimal_response&no_attributes");
+  J history(const Entity &e,int hours=24,std::time_t end=std::time(nullptr)) const {
+    hours=std::clamp(hours,1,24);
+    auto utc=[](std::time_t t){
+      std::tm tm{};char text[32]{};
+      if(!gmtime_r(&t,&tm)||!std::strftime(text,sizeof text,"%Y-%m-%dT%H:%M:%SZ",&tm))throw std::runtime_error("Invalid history date");
+      return string(text);
+    };
+    return request("/api/history/period/"+utc(end-hours*3600)+"?filter_entity_id="+e.id+"&end_time="+utc(end)+"&minimal_response&no_attributes");
   }
   void lightsOff(const vector<string> &ids) const {
     if(ids.empty())return;

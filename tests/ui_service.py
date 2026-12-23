@@ -1,5 +1,7 @@
 """Local TLS server for summary lights and persistent climate panel."""
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse, parse_qs, unquote
 import tempfile, ssl, threading, subprocess, http.server, json, os, shutil
 root=Path(__file__).resolve().parents[1]
 english=os.environ.get("HOMENX2_TEST_LANGUAGE")=="en"
@@ -8,17 +10,24 @@ class HA(http.server.BaseHTTPRequestHandler):
     mode="cool"
     temp=22
     commands=[]
+    history_ranges=[]
+    camera_reads=0
     def reply(self,obj):
         b=json.dumps(obj).encode()
         self.send_response(200);self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b)
     def do_GET(self):
         assert self.headers["Authorization"]=="Bearer fixture"
         if self.path=="/api/": self.reply({"message":"API running."});return
-        if self.path.startswith("/api/history/period?"):
-            assert "filter_entity_id=sensor.energy" in self.path
-            self.reply([[{"state":"0.2"},{"state":"1.0"},{"state":"0.5"}]]);return
+        if self.path.startswith("/api/history/period/"):
+            url=urlparse(self.path);query=parse_qs(url.query)
+            assert query["filter_entity_id"]==["sensor.energy"]
+            start=datetime.fromisoformat(unquote(url.path.rsplit("/",1)[1]).replace("Z","+00:00"))
+            end=datetime.fromisoformat(query["end_time"][0].replace("Z","+00:00"))
+            HA.history_ranges.append((end-start).total_seconds()/3600)
+            self.reply([[{"state":v,"last_changed":(start+(end-start)*f).isoformat()} for v,f in (("0.2",0),("1.0",0.30),("0.5",0.95))]]);return
         if self.path=="/api/camera_proxy/camera.test":
-            b=(root/"romfs"/"house.png").read_bytes()
+            HA.camera_reads+=1
+            b=b"not an image" if HA.camera_reads==2 else (root/"romfs"/"house.png").read_bytes()
             self.send_response(200);self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
         assert self.path=="/api/states"
         self.reply([{"entity_id":"sensor.energy","state":"0.5","attributes":{"unit_of_measurement":"kW","friendly_name":"Home energy" if english else "Consumo de casa"}},{"entity_id":"camera.test","state":"idle","attributes":{"friendly_name":"Front camera" if english else "Cámara exterior"}},{"entity_id":"scene.test","state":"unknown","attributes":{"friendly_name":"Evening" if english else "Atardecer"}},{"entity_id":"light.test","state":HA.light,"attributes":{"friendly_name":"Light"}},
@@ -50,7 +59,9 @@ with tempfile.TemporaryDirectory() as d:
     try:
         subprocess.run([os.environ.get("HOMENX2_DESKTOP",str(root/"HomeNX2-linux")),"--ui-service-048",f"https://127.0.0.1:{srv.server_port}"],cwd=p,env=dict(os.environ,SDL_VIDEODRIVER="dummy"),check=True,timeout=25)
         assert HA.commands==[("/api/services/light/turn_on",{"entity_id":"light.test"}),("/api/services/climate/set_temperature",{"entity_id":"climate.test","temperature":22.5}),("/api/services/climate/set_hvac_mode",{"entity_id":"climate.test","hvac_mode":"heat"}),("/api/services/light/turn_off",{"entity_id":["light.test"]}),("/api/services/scene/turn_on",{"entity_id":"scene.test"})]
+        assert HA.history_ranges==[24,6,1], HA.history_ranges
+        assert HA.camera_reads==3, HA.camera_reads
         if out:=os.environ.get("HOMENX2_SCREENSHOTS"):
-            for name in ("050-history.bmp","050-camera.bmp"): shutil.copy(p/name,Path(out)/name)
-        print("OK lights, climate controls, confirmed bulk off, history, camera and scenes")
+            for name in ("051-history.bmp","051-camera.bmp"): shutil.copy(p/name,Path(out)/name)
+        print("OK lights, climate controls, confirmed bulk off, 24h/6h/1h history, auto snapshots & invalid frame recovery, scene execution")
     finally: srv.shutdown()

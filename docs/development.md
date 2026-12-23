@@ -14,7 +14,7 @@ bash desktop.sh
 
 Run from the root directory so the executable can find `romfs/`. Q/E cycle tabs, Page Up/Down navigate lists, Enter selects and Escape backs out.
 
-## 0.5.0 fixtures
+## 0.5.1 fixtures
 
 ```bash
 c++ -std=c++20 -Ivendor -Isrc tests/climate.cpp -o /tmp/homenx-climate && /tmp/homenx-climate
@@ -22,6 +22,8 @@ c++ -std=c++20 -Ivendor -Isrc tests/rooms.cpp -o /tmp/homenx-rooms && /tmp/homen
 c++ -std=c++20 -Ivendor -Isrc tests/alerts.cpp -o /tmp/homenx-alerts && /tmp/homenx-alerts
 SDL_VIDEODRIVER=dummy ./HomeNX2-linux --ui-048
 python3 tests/ui_service.py
+c++ -std=c++20 -Ivendor -Isrc tests/history.cpp -o /tmp/history && /tmp/history
+c++ -std=c++20 -Ivendor -Isrc tests/notices.cpp -o /tmp/notices && /tmp/notices
 # English screenshots, run in a clean fixture directory with romfs linked:
 SDL_VIDEODRIVER=dummy ./HomeNX2-linux --ui-050-en
 HOMENX2_TEST_LANGUAGE=en python3 tests/ui_service.py
@@ -30,7 +32,7 @@ HOMENX2_TEST_LANGUAGE=en python3 tests/ui_service.py
 # python3 tests/events.py /tmp/events
 ```
 
-The local TLS fixture verifies the JSON payloads for switching a light, setting target temperature, changing HVAC mode, confirmed all-lights-off and scene execution, plus camera and energy history reads, and verifies that the climate panel stays open. The SDL fixture uses fictional devices and generates BMP captures while checking presence, lights, alerts, room navigation and the climate slider. Do not run these development fixtures with real preferences. For full pairing, networking and shutdown checks see the scripts in `tests/`. Physical hardware validation remains required.
+The local TLS fixture verifies the JSON payloads for switching a light, setting target temperature, changing HVAC mode, confirmed all-lights-off and scene execution, plus auto camera refresh, invalid-image handling and 1/6/24-hour energy history reads, and verifies that the climate panel stays open. The SDL fixture uses fictional devices and generates BMP captures while checking presence, lights, alerts, room navigation and the climate slider. Do not run these development fixtures with real preferences. For full pairing, networking and shutdown checks see the scripts in `tests/`. The WebSocket fixture also tests persistent notifications and updating to an empty inbox. Physical hardware validation remains required.
 
 ## Source
 

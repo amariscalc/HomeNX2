@@ -13,6 +13,7 @@
 #include "shutdown.hpp"
 #include <SDL2/SDL.h>
 #include "events.hpp"
+#include "history.hpp"
 #include <sys/stat.h>
 #include <cstdio>
 #include <cmath>
@@ -151,7 +152,16 @@ bool bulkConfirm=false, online=true;
 int failures=0;
 string banner; Uint32 bannerUntil=0;
 Entity detailEntity; SDL_Texture *cameraTexture=nullptr; int cameraW=0,cameraH=0;
-vector<double> historyValues;
+vector<double> historyValues,historyTimes;
+bool historyTimed=false,cameraAuto=false;
+int historyHours=24;
+std::time_t historyEnd=0;
+Uint32 cameraLast=0;
+NoticeSnapshot notices;
+unsigned noticeRevision=0;
+bool noticeOpen=false,noticeDetail=false;
+int noticePos=0,noticeLine=0;
+Notice selectedNotice;
 bool savedServer = false;
 bool hasSavedServer() {
   try { Api::load(CFG, ROOT "cacert.pem"); return true; }
@@ -205,6 +215,7 @@ struct Job {
   Api api;
   vector<string> lights;
   Entity detail; string image; J history;
+  int historyHours=24; std::time_t historyEnd=0;
 };
 Job job;
 SDL_Thread *worker = nullptr;
@@ -215,7 +226,7 @@ int work(void *) {
   try {
     if(!job.detail.id.empty()) {
       if(job.detail.domain()=="camera") job.image=job.api.snapshot(job.detail);
-      else job.history=job.api.history(job.detail);
+      else job.history=job.api.history(job.detail,job.historyHours,job.historyEnd);
       SDL_AtomicSet(&ready,1);return 0;
     }
     if (job.initial)
@@ -248,6 +259,7 @@ void start(bool initial = false, Entity action = {}, vector<string> lights = {},
   job.initial = initial;
   job.probe = screen == Setup || screen == Home;
   job.action = action; job.lights=std::move(lights);job.detail=detail;job.image.clear();job.history=nullptr;
+  job.historyHours=historyHours;job.historyEnd=std::time(nullptr);
   job.error.clear();
   message.clear();
   SDL_AtomicSet(&ready, 0);
@@ -258,26 +270,24 @@ void start(bool initial = false, Entity action = {}, vector<string> lights = {},
 }
 void restoreClimate();
 void loadDetail() {
-  if(cameraTexture){SDL_DestroyTexture(cameraTexture);cameraTexture=nullptr;}
-  historyValues.clear();
-  if(!job.image.empty()){
-    int w,h,n;
-    auto bytes=reinterpret_cast<const unsigned char*>(job.image.data());
+  if(job.detail.domain()=="camera"){
+    cameraLast=SDL_GetTicks();
+    if(job.image.empty()){message=tr("Sin imagen","No image");return;}
+    int w,h,n;auto bytes=reinterpret_cast<const unsigned char*>(job.image.data());
+    SDL_Texture *next=nullptr;
     if(stbi_info_from_memory(bytes,int(job.image.size()),&w,&h,&n) && w>0 && h>0 && w<=4096 && h<=4096 && (long long)w*h<=8000000) {
       auto px=stbi_load_from_memory(bytes,int(job.image.size()),&w,&h,&n,4);
-      if(px){cameraTexture=SDL_CreateTexture(r,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,w,h);
-        if(cameraTexture && SDL_UpdateTexture(cameraTexture,nullptr,px,w*4)){SDL_DestroyTexture(cameraTexture);cameraTexture=nullptr;}
-        stbi_image_free(px);cameraW=w;cameraH=h;}
+      if(px){next=SDL_CreateTexture(r,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,w,h);
+        if(next && SDL_UpdateTexture(next,nullptr,px,w*4)){SDL_DestroyTexture(next);next=nullptr;}
+        stbi_image_free(px);}
     }
-    if(!cameraTexture)message=tr("Imagen no compatible","Unsupported image");
+    if(next){if(cameraTexture)SDL_DestroyTexture(cameraTexture);cameraTexture=next;cameraW=w;cameraH=h;}
+    else message=tr("Imagen no compatible","Unsupported image");
+  } else {
+    auto series=parseHistory(job.history);
+    historyValues=std::move(series.values);historyTimes=std::move(series.times);historyTimed=series.timed;
+    historyEnd=job.historyEnd;
   }
-  if(job.history.is_array() && !job.history.empty() && job.history[0].is_array()) {
-    for(auto &v:job.history[0]){
-      auto val=str(v,"state");char *end=nullptr;double x=strtod(val.c_str(),&end);
-      if(end!=val.c_str() && !*end && std::isfinite(x)) historyValues.push_back(x);
-    }
-  }
-  job.image.clear();job.history=nullptr;
 }
 string climatePending;
 void poll() {
@@ -304,8 +314,9 @@ void poll() {
     last = SDL_GetTicks();
     message = job.error;
     if(!job.detail.id.empty()){
-      if(message.empty())loadDetail();
-      job.detail={};return;
+      if(screen==Detail){if(message.empty())loadDetail();cameraLast=SDL_GetTicks();}
+      else message.clear();
+      job.detail={};job.image.clear();job.history=nullptr;return;
     }
     bool wasOnline=online;
     online=message.empty();
@@ -340,7 +351,20 @@ void poll() {
     }
     if(!climatePending.empty()) restoreClimate();
   }
-  if(screen==Home || screen==Setup || screen==Review || screen==Demo){if(events.thread)events.close();}
+  if(screen==Home || screen==Setup || screen==Review || screen==Demo){if(events.thread)events.close();notices={};noticeOpen=noticeDetail=false;}
+  auto revision=events.inbox.revision.load();
+  if(revision!=noticeRevision){
+    noticeRevision=revision;auto updated=events.inbox.snapshot();
+    if(updated.status==NoticeStatus::Ready && notices.status==NoticeStatus::Ready){
+      if(std::any_of(updated.rows.begin(),updated.rows.end(),[](auto &n){return std::none_of(notices.rows.begin(),notices.rows.end(),[&](auto &old){return old.id==n.id;});})){
+        banner=tr("Nueva notificación de Home Assistant","New Home Assistant notification");bannerUntil=SDL_GetTicks()+5000;
+      }
+    }
+    notices=std::move(updated);noticePos=std::clamp(noticePos,0,std::max(0,int(notices.rows.size())-1));dirty=true;
+  }
+  if(screen==Detail && detailEntity.domain()=="camera" && cameraAuto && !worker &&
+      SDL_GetTicks()-cameraLast>Uint32(message.empty()?3000:10000))
+    start(false,{}, {},detailEntity);
   if(screen==Live && !worker && !bulkConfirm){
     Uint32 elapsed=SDL_GetTicks()-last;
     if(elapsed>Uint32(online?dash.refreshSeconds*1000:std::min(60000,5000*(1<<failures))) ||
@@ -513,10 +537,17 @@ void openActions(const Entity &e, bool summary=false) {
   selectedAction=e; actionPos=0; adjusting=false; fromSummary=summary; screen=Confirm;
 }
 void openDetail(const Entity &e) {
-  detailEntity=e;screen=Detail;historyValues.clear();
+  detailEntity=e;screen=Detail;historyValues.clear();historyTimes.clear();historyTimed=false;historyHours=24;cameraAuto=false;cameraLast=SDL_GetTicks();
   if(cameraTexture){SDL_DestroyTexture(cameraTexture);cameraTexture=nullptr;}
   start(false,{}, {},e);
 }
+void refreshDetail(){if(!worker)start(false,{}, {},detailEntity);}
+void closeDetail(){
+  screen=Live;cameraAuto=false;message.clear();
+  if(cameraTexture){SDL_DestroyTexture(cameraTexture);cameraTexture=nullptr;}
+  historyValues.clear();historyTimes.clear();historyTimed=false;
+}
+void openNotices(){noticeOpen=true;noticeDetail=false;noticePos=noticeLine=0;events.inbox.requested=true;dirty=true;}
 string settingsName(int i){
   string names[]={tr("Escenas","Scenes"),tr("Cámaras","Cameras"),tr("Energía e historial","Energy & history"),
     tr("Modo nocturno","Night mode"),tr("Actualización","Refresh interval"),tr("Indicadores automáticos","Automatic metrics"),
@@ -534,26 +565,100 @@ void drawSettings(){
     label(x+20,y+84,values[i].empty()?tr("Abrir →","Open →"):values[i],18,332,muted);
   }
 }
+// Wrap text by actual glyph width, never splitting UTF-8 codepoints.
+vector<string> wrappedLines(const string &text,int size,int limit){
+  string input=text;std::replace(input.begin(),input.end(),'\t',' ');
+  vector<string> rows;float scale=stbtt_ScaleForMappingEmToPixels(&font,size);
+  size_t p=0,start=0,lastSpace=string::npos;
+  int width=0;
+  while(p<input.size()){
+    size_t from=p;unsigned char lead=input[p++];int cp=lead;
+    if(lead>=192){int n=lead<224?1:lead<240?2:3;cp=lead&((1<<(6-n))-1);while(n--&&p<input.size())cp=cp*64+(static_cast<unsigned char>(input[p++])&63);}
+    if(cp=='\n'){rows.push_back(input.substr(start,from-start));start=p;lastSpace=string::npos;width=0;continue;}
+    int adv,b;stbtt_GetCodepointHMetrics(&font,cp,&adv,&b);int pixels=int(adv*scale+.5f);
+    if(width+pixels>limit&&from>start){
+      size_t stop=lastSpace!=string::npos&&lastSpace>start?lastSpace:from;
+      rows.push_back(input.substr(start,stop-start));
+      p=stop;
+      while(p<input.size()&&input[p]==' ')++p;
+      start=p;lastSpace=string::npos;width=0;continue;
+    }
+    if(cp==' ')lastSpace=from;
+    width+=pixels;
+  }
+  if(start<input.size()||rows.empty())rows.push_back(input.substr(start));
+  return rows;
+}
+string noticeTitle(const Notice &n){return n.title.empty()?tr("Notificación","Notification"):n.title;}
+void drawNotices(){
+  rect(160,85,880,505,mint,24);rect(163,88,874,499,navy,22);
+  if(noticeDetail){
+    label(190,138,noticeTitle(selectedNotice),32,800);
+    label(190,168,selectedNotice.created,17,800,muted);
+    auto lines=wrappedLines(selectedNotice.message,23,785);
+    int pages=std::max(1,int((lines.size()+11)/12));
+    noticeLine=std::clamp(noticeLine,0,pages-1);
+    for(int i=0;i<12 && noticeLine*12+i<(int)lines.size();i++)label(190,205+i*26,lines[noticeLine*12+i],23,800);
+    rect(185,528,75,46,panel,10);label(212,558,"<",22,45,mint);
+    label(272,558,std::to_string(noticeLine+1)+" / "+std::to_string(pages),20,88,mint);
+    rect(345,528,55,46,panel,10);label(365,558,">",22,30,mint);
+    rect(710,528,290,46,panel,10);label(730,558,tr("B Volver a notificaciones","B Back to notifications"),20,260,mint);
+    return;
+  }
+  label(190,138,tr("Notificaciones","Notifications")+" · "+std::to_string(notices.rows.size()),32,800);
+  string status=notices.status==NoticeStatus::Ready?tr("Home Assistant · Solo lectura","Home Assistant · Read only"):notices.status==NoticeStatus::Unavailable?tr("No disponible · WebSocket requerido","Unavailable · WebSocket required"):notices.status==NoticeStatus::Disconnected?tr("Sin conexión · Últimos datos","Disconnected · Last known data"):tr("Esperando a Home Assistant…","Waiting for Home Assistant…");
+  label(190,168,status,18,800,notices.status==NoticeStatus::Ready?muted:amber);
+  noticePos=std::clamp(noticePos,0,std::max(0,int(notices.rows.size())-1));
+  int page=noticePos/5;
+  if(notices.rows.empty() && notices.status==NoticeStatus::Ready)label(190,260,tr("No hay notificaciones","No notifications"),28,800,mint);
+  for(int i=0;i<5 && page*5+i<(int)notices.rows.size();i++){
+    auto &n=notices.rows[page*5+i];int y=183+i*65;bool focus=noticePos==page*5+i;
+    rect(185,y,830,59,focus?mint:panel,12);if(focus)rect(188,y+3,824,53,panel,10);
+    label(200,y+24,noticeTitle(n),23,690);
+    auto preview=n.message.substr(0,n.message.find('\n'));label(200,y+47,preview,17,760,muted);
+    label(975,y+37,">",24,25,mint);
+  }
+  rect(185,528,75,46,panel,10);label(212,558,"<",22,45,mint);
+  label(272,558,std::to_string(page+1)+" / "+std::to_string(std::max(1,int((notices.rows.size()+4)/5))),20,88,mint);
+  rect(345,528,55,46,panel,10);label(365,558,">",22,30,mint);
+  rect(415,528,230,46,panel,10);label(430,558,tr("X Actualizar","X Refresh"),21,210,mint);
+  label(675,558,tr("A Leer    B Volver","A Read    B Back"),21,330,mint);
+}
 void drawDetail(){
   rect(145,76,910,526,mint,24);rect(148,79,904,520,navy,22);
-  label(175,126,detailEntity.name,32,850);
+  label(175,126,detailEntity.name,32,detailEntity.domain()=="camera"?850:535);
   if(detailEntity.domain()=="camera"){
-    label(175,155,tr("Instantánea · A Actualizar","Snapshot · A Refresh"),19,840,muted);
-    if(cameraTexture){double scale=std::min(830./cameraW,392./cameraH);int w=int(cameraW*scale),h=int(cameraH*scale);SDL_Rect dst{600-w/2,170+(392-h)/2,w,h};SDL_RenderCopy(r,cameraTexture,nullptr,&dst);}
+    label(175,155,cameraAuto?tr("Instantáneas automáticas · cada 3 s","Automatic snapshots · every 3 s"):tr("Instantánea · actualización manual","Snapshot · manual refresh"),19,840,muted);
+    if(cameraTexture){double scale=std::min(830./cameraW,350./cameraH);int w=int(cameraW*scale),h=int(cameraH*scale);SDL_Rect dst{600-w/2,170+(350-h)/2,w,h};SDL_RenderCopy(r,cameraTexture,nullptr,&dst);}
+    rect(175,550,210,39,panel,9);label(190,577,tr("A Actualizar","A Refresh"),21,185,mint);
+    rect(400,550,350,39,cameraAuto?0x205451:panel,9);label(415,577,cameraAuto?tr("X Auto activado","X Auto on"):tr("X Auto desactivado","X Auto off"),21,325,mint);
+    rect(765,550,260,39,panel,9);label(790,577,tr("B Volver","B Back"),21,225,mint);
+    if(worker||!message.empty()||!cameraTexture)label(175,540,worker?tr("Actualizando…","Refreshing…"):message.empty()?tr("Sin imagen","No image"):localError(message),19,840,amber);
   } else {
-    label(175,155,tr("Últimas 24 h · muestras en orden cronológico","Last 24h · samples in chronological order"),19,840,muted);
+    label(175,155,tr("Historial","History")+" · "+std::to_string(historyHours)+" h"+(historyTimed?tr(" · Eje temporal"," · Time axis"):tr(" · Orden de muestras"," · Sample order")),19,620,muted);
+    const int hours[]={1,6,24};
+    for(int i=0;i<3;i++){int x=725+i*100;rect(x,120,92,42,historyHours==hours[i]?0x205451:panel,9);label(x+19,148,std::to_string(hours[i])+" h",21,72,historyHours==hours[i]?mint:white);}
     if(!historyValues.empty()){
       double lo=*std::min_element(historyValues.begin(),historyValues.end()),hi=*std::max_element(historyValues.begin(),historyValues.end());
       double range=hi>lo?hi-lo:1;
-      rect(203,203,794,309,panel,14);
+      rect(203,203,794,296,panel,14);
       label(210,193,J(hi).dump()+" "+detailEntity.unit,18,390,cyan);
-      label(210,540,J(lo).dump()+" "+detailEntity.unit,18,390,cyan);
-      color(mint); int px=218,py=500-int(280*(historyValues.front()-lo)/range);
-      for(size_t i=0;i<historyValues.size();++i){int x=218+int(760.*i/std::max<size_t>(1,historyValues.size()-1));int y=500-int(280*(historyValues[i]-lo)/range);SDL_RenderDrawLine(r,px,py,x,y);px=x;py=y;}
+      label(210,518,J(lo).dump()+" "+detailEntity.unit,18,390,cyan);
+      auto xpos=[&](size_t i){double f=historyTimed?(historyTimes[i]-(double(historyEnd)-historyHours*3600))/(historyHours*3600):double(i)/std::max<size_t>(1,historyValues.size()-1);return 218+int(760*std::clamp(f,0.,1.));};
+      color(0x29465e);for(int i=1;i<4;i++){int x=218+190*i;SDL_RenderDrawLine(r,x,213,x,490);}
+      color(mint); int px=xpos(0),py=488-int(266*(historyValues.front()-lo)/range);
+      for(size_t i=0;i<historyValues.size();++i){int x=xpos(i),y=488-int(266*(historyValues[i]-lo)/range);SDL_RenderDrawLine(r,px,py,x,y);px=x;py=y;}
+      if(historyTimed){
+        label(210,545,historyHours==1?"-60 min":"-"+std::to_string(historyHours)+" h",18,180,muted);
+        label(565,545,historyHours==1?"-30 min":"-"+std::to_string(historyHours/2)+" h",18,150,muted);
+        label(930,545,tr("Ahora","Now"),18,80,muted);
+      }
     }
+    if(worker||!message.empty()||historyValues.empty())label(175,540,worker?tr("Cargando…","Loading…"):message.empty()?tr("Sin datos disponibles","No data available"):localError(message),20,840,amber);
+    rect(175,550,270,39,panel,9);label(190,577,tr("A Actualizar","A Refresh"),21,245,mint);
+    label(480,577,tr("ZL/ZR Periodo","ZL/ZR Period"),21,260,muted);
+    rect(765,550,260,39,panel,9);label(790,577,tr("B Volver","B Back"),21,225,mint);
   }
-  if(worker || !message.empty() || (!cameraTexture && historyValues.empty()))label(175,580,worker?tr("Cargando…","Loading…"):message.empty()?tr("Sin datos disponibles","No data available"):localError(message),20,840,amber);
-  else label(175,580,tr("A Actualizar     B Volver","A Refresh     B Back"),20,840,mint);
 }
 void draw() {
   color(navy);
@@ -636,7 +741,7 @@ void draw() {
   } else if (screen == Setup) {
     img({0, 0, 1199, 650}, {0, 0, 1200, 675});
     rect(22, 118, 552, 509, navy, 24);
-    label(449, 156, "0.5.0", 18, 110, mint);
+    label(449, 156, "0.5.1", 18, 110, mint);
     label(52, 203, tr("Configurar servidor", "Configure Server"), 43, 515);
     string choices[] = {
         addr,
@@ -847,8 +952,13 @@ void draw() {
     label(272,558,std::to_string(page+1)+" / "+std::to_string(std::max(1,int((list.size()+5)/6))),20,88,mint);
     rect(345,528,55,46,panel,10);label(365,558,">",22,30,mint);
     if(summaryPopup==2){rect(415,528,275,46,0x29465e,10);label(430,558,tr("X Apagar todas","X All lights off"),21,255,mint);label(718,560,tr("A Cambiar   B Cerrar","A Toggle   B Close"),20,280,mint);}
-    else label(418,560,tr("B Cerrar","B Close"),22,585,mint);
+    else if(summaryPopup==0){
+      rect(415,528,360,46,0x29465e,10);
+      label(430,558,tr("X Notificaciones","X Notifications")+(notices.status==NoticeStatus::Ready?" · "+std::to_string(notices.rows.size()):""),21,335,mint);
+      label(805,560,tr("B Cerrar","B Close"),22,195,mint);
+    } else label(418,560,tr("B Cerrar","B Close"),22,585,mint);
   }
+  if(noticeOpen)drawNotices();
   if(bulkConfirm){
     rect(255,215,690,240,mint,22);rect(258,218,684,234,navy,20);
     label(285,280,tr("¿Apagar todas las luces encendidas?","Turn off all currently lit lights?"),30,630);
@@ -856,7 +966,7 @@ void draw() {
     rect(285,356,316,66,0x205451,12);label(309,396,tr("A Confirmar","A Confirm"),24,270,mint);
     rect(617,356,296,66,panel,12);label(641,396,tr("B Cancelar","B Cancel"),24,250);
   }
-  if(!banner.empty() && screen==Live && summaryPopup<0){rect(360,80,480,38,0x29465e,9);label(373,105,banner,18,455,amber);}
+  if(!banner.empty() && screen==Live && summaryPopup<0 && !noticeOpen){rect(360,80,480,38,0x29465e,9);label(373,105,banner,18,455,amber);}
   if(dash.dim && (screen==Live || screen==Detail || screen==Confirm)){
     SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);SDL_SetRenderDrawColor(r,0,0,12,65);SDL_RenderFillRect(r,nullptr);
   }
@@ -891,8 +1001,34 @@ void key(Key k) {
     return;
   }
   if(bulkConfirm){dirty=true;if(k==Back)bulkConfirm=false;else if(k==Accept){bulkConfirm=false;vector<string> ids;for(auto &e:dash.all)if(domain(e,"light") && e.state=="on" && available(e))ids.push_back(e.id);if(online && !ids.empty())start(false,{},ids);}return;}
-  if(screen==Detail){if(worker)return;dirty=true;if(k==Back){screen=Live;message.clear();if(cameraTexture){SDL_DestroyTexture(cameraTexture);cameraTexture=nullptr;}historyValues.clear();}else if(k==Accept || k==More)openDetail(detailEntity);return;}
+  if(noticeOpen){
+    dirty=true;
+    if(k==Back){if(noticeDetail)noticeDetail=false;else noticeOpen=false;return;}
+    if(noticeDetail){
+      if(k==Left||k==Up||k==PrevPage)noticeLine=std::max(0,noticeLine-1);
+      else if(k==Right||k==Down||k==NextPage)noticeLine++;
+      return;
+    }
+    if(k==More||k==Refresh){events.inbox.requested=true;return;}
+    if(k==Accept && noticePos<(int)notices.rows.size()){selectedNotice=notices.rows[noticePos];noticeLine=0;noticeDetail=true;return;}
+    int delta=k==Up?-1:k==Down?1:(k==Left||k==PrevPage)?-5:(k==Right||k==NextPage)?5:0;
+    noticePos=std::clamp(noticePos+delta,0,std::max(0,int(notices.rows.size())-1));return;
+  }
+  if(screen==Detail){
+    dirty=true;
+    if(k==Back){closeDetail();return;}
+    if(detailEntity.domain()=="camera"){
+      if(k==More){cameraAuto=!cameraAuto;cameraLast=SDL_GetTicks();return;}
+      if(k==Accept&&!worker)refreshDetail();
+    } else if(!worker){
+      if(k==PrevPage||k==NextPage){int next=k==PrevPage?(historyHours==24?6:1):(historyHours==1?6:24);if(next!=historyHours){historyHours=next;historyValues.clear();historyTimes.clear();historyTimed=false;refreshDetail();}}
+      else if(k==Accept||k==More)refreshDetail();
+    }
+    return;
+  }
   if(summaryPopup>=0) {
+    if(k==More && summaryPopup==0){openNotices();return;}
+    if(k==Back){summaryPopup=-1;dirty=true;return;}
     if(worker) return;
     dirty=true; auto list=summaryEntries(dash.all,summaryPopup);
     if(k==More && summaryPopup==2 && online){bulkConfirm=true;return;}
@@ -1172,11 +1308,34 @@ void key(Key k) {
   }
 }
 void tap(int x, int y) {
+  if(noticeOpen){
+    if(x<160||x>1040||y<85||y>=590){key(Back);return;}
+    if(y>=528&&y<575){
+      if(x>=185&&x<260)key(PrevPage);
+      else if(x>=345&&x<400)key(NextPage);
+      else if(!noticeDetail&&x>=415&&x<645)key(More);
+      else if(x>=670)key(Back);
+    } else if(!noticeDetail&&x>=185&&x<1015&&y>=183&&y<508){
+      int pos=noticePos/5*5+(y-183)/65;
+      if(pos<(int)notices.rows.size()){noticePos=pos;key(Accept);}
+    }
+    return;
+  }
+  if(screen==Detail){
+    if(x<145||x>1055||y<76||y>=602){key(Back);return;}
+    if(detailEntity.domain()=="camera"&&y>=550&&y<590){if(x<390)key(Accept);else if(x<755)key(More);else key(Back);}
+    else if(detailEntity.domain()!="camera"){
+      if(!worker&&y>=120&&y<162&&x>=725&&x<1025){
+        int hours=(x-725)/100==0?1:(x-725)/100==1?6:24;
+        if(hours!=historyHours){historyHours=hours;historyValues.clear();historyTimes.clear();historyTimed=false;refreshDetail();}
+      } else if(y>=550&&y<590){if(x<450)key(Accept);else if(x>=765)key(Back);}
+    }return;
+  }
+  if(summaryPopup==0 && y>=528&&y<575&&x>=415&&x<775){key(More);return;}
   if (worker) return;
   if(bulkConfirm){if(y>=356 && y<=422)key(x<608?Accept:Back);return;}
-  if(screen==Detail){if(y>=550||x<145||x>1055)key(x<600 && y>=550?Accept:Back);return;}
   if(summaryPopup>=0) {
-    if(y>=520 && y<590) {if(x>=185 && x<260)key(Left);else if(x>=345 && x<400)key(Right);else if(x>=415 && x<690 && summaryPopup==2)key(More);else if(x>=418)key(Back);}
+    if(y>=520 && y<590) {if(x>=185 && x<260)key(Left);else if(x>=345 && x<400)key(Right);else if(x>=415 && x<690 && summaryPopup==2)key(More);else if(x>=415 && x<775 && summaryPopup==0)key(More);else if(x>=418)key(Back);}
     else if(x<160||x>1040||y<85||y>=590) key(Back);
     else if(summaryPopup==2 && y>=155 && y<521 && x>=185 && x<1015) {
       int i=popupPos/6*6+(y-155)/61;
@@ -1491,7 +1650,14 @@ int main(int argc, char **argv) {
     tap(140,430); if(summaryPopup!=2 || summaryEntries(dash.all,2).size()!=3) return 102;
     draw(); SDL_SaveBMP(canvas,"048-lights.bmp"); key(Back);
     tap(140,310); if(summaryPopup!=0) return 103;
-    draw(); SDL_SaveBMP(canvas,"048-alerts.bmp"); key(Back);
+    draw(); SDL_SaveBMP(canvas,"048-alerts.bmp");
+    notices={NoticeStatus::Ready,{{"backup",tr("Copia completada","Backup complete"),tr("La copia de seguridad de Home Assistant se ha completado correctamente.","The Home Assistant backup was completed successfully."),"2026-12-23T12:00:00Z"},{"battery",tr("Batería baja","Low battery"),tr("Revisa la batería del sensor de entrada.","Check the battery in the front door sensor."),"2026-12-23T11:00:00Z"}}};
+    key(More);if(!noticeOpen||noticeDetail)return 151;
+    draw();SDL_SaveBMP(canvas,"051-notifications.bmp");
+    key(Accept);if(!noticeDetail||selectedNotice.id!="backup")return 152;
+    draw();SDL_SaveBMP(canvas,"051-notification-detail.bmp");
+    key(Back);key(Back);if(noticeOpen||summaryPopup!=0)return 153;
+    key(Back);
     tap(140,530); if(!dash.inside) return 104;
     draw(); SDL_SaveBMP(canvas,"048-interior.bmp");
     tap(380,430); if(dash.tab!=Rooms || dash.room.empty() || items.empty()) return 105;
@@ -1617,10 +1783,20 @@ int main(int argc, char **argv) {
     key(Accept);drain();if(summaryEntries(dash.all,2)[0].state!="off")return 142;
     key(Back);showTab(Energy);if(items.size()!=1)return 143;
     key(Accept);drain();if(screen!=Detail||historyValues.size()!=3)return 144;
-    draw();SDL_SaveBMP(canvas,"050-history.bmp");key(Back);
+    if(!historyTimed||historyHours!=24)return 154;
+    draw();SDL_SaveBMP(canvas,"051-history.bmp");
+    key(PrevPage);drain();if(historyHours!=6||historyValues.size()!=3||!historyTimed)return 155;
+    tap(770,140);drain();if(historyHours!=1||historyValues.size()!=3||!historyTimed)return 160;
+    tap(900,570);if(screen!=Live)return 161;
     showTab(Cameras);if(items.size()!=1)return 145;
     key(Accept);drain();if(screen!=Detail||!cameraTexture)return 146;
-    draw();SDL_SaveBMP(canvas,"050-camera.bmp");key(Back);
+    key(More);if(!cameraAuto)return 156;
+    draw();SDL_SaveBMP(canvas,"051-camera.bmp");
+    auto previous=cameraTexture;
+    cameraLast=SDL_GetTicks()-3100;poll();if(!worker)return 157;drain();
+    if(screen!=Detail||cameraTexture!=previous||message.empty())return 162;
+    cameraLast=SDL_GetTicks()-10100;poll();if(!worker)return 163;
+    key(Back);if(screen!=Live||cameraAuto||cameraTexture)return 158;drain();if(screen!=Live||cameraTexture)return 159;
     showTab(Scenes);if(items.size()!=1)return 147;
     key(Accept);if(screen!=Confirm)return 148;key(Accept);drain();if(!message.empty())return 149;
     running=false;
@@ -1846,7 +2022,7 @@ int main(int argc, char **argv) {
     SDL_Delay(16);
   }
   shuttingDown = true;
-  exitLog("HomeNX2 0.5.0", true);
+  exitLog("HomeNX2 0.5.1", true);
   exitLog(exitReason);
   pairer.stop();
   exitLog("pairing closed");

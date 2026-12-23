@@ -1,5 +1,6 @@
 #pragma once
 #include "api.hpp"
+#include "notices.hpp"
 #include <SDL2/SDL.h>
 // Optional event hints: all mutations and authoritative state reads still use REST.
 // Older libcurl builds (including some Switch portlibs) transparently fall back.
@@ -7,6 +8,7 @@ struct EventWatcher {
   std::atomic<bool> stop{false}, changed{false}, connected{false};
   SDL_Thread *thread=nullptr;
   Api api;
+  NotificationInbox inbox;
   static bool supported(){
 #if LIBCURL_VERSION_NUM >= 0x075600
     for(auto p=curl_version_info(CURLVERSION_NOW)->protocols;p && *p;++p)
@@ -56,11 +58,15 @@ struct EventWatcher {
     curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);
     auto code=curl_easy_perform(c);
     if(code!=CURLE_OK)return;
-    string message;int phase=0,id=2;Uint32 started=SDL_GetTicks(),ping=started,lastPong=started;
+    string message;int phase=0,id=2,noticeId=0;Uint32 started=SDL_GetTicks(),ping=started,lastPong=started,noticeSent=0;
     while(!stopping()){
       auto now=SDL_GetTicks();
       if(phase<3 && now-started>8000)return;
       if(phase==3 && now-lastPong>65000)return;
+      if(phase==3 && noticeId && now-noticeSent>8000){noticeId=0;inbox.status(NoticeStatus::Unavailable);}
+      if(phase==3 && !noticeId && (inbox.requested.exchange(false)||now-noticeSent>30000)){
+        noticeId=++id;noticeSent=now;if(!send(c,J{{"id",noticeId},{"type","persistent_notification/get"}}))return;
+      }
       if(phase==3 && now-ping>25000){if(!send(c,J{{"id",++id},{"type","ping"}}))return;ping=now;}
       char buf[8192];size_t n=0;const curl_ws_frame *meta=nullptr;
       auto res=curl_ws_recv(c,buf,sizeof buf,&n,&meta);
@@ -77,8 +83,9 @@ struct EventWatcher {
       else if(phase==1 && type=="auth_ok"){if(!send(c,J{{"id",1},{"type","subscribe_events"},{"event_type","state_changed"}}))return;phase=2;}
       else if(type=="auth_invalid")return;
       else if(phase==2 && type=="result" && j.contains("id") && j["id"]==1){
-        if(!j.contains("success") || j["success"]!=true)return;phase=3;connected=true;lastPong=now;
-      } else if(phase==3 && type=="pong")lastPong=now;
+        phase=3;connected=j.contains("success") && j["success"]==true;lastPong=now;inbox.requested=true;
+      } else if(phase==3 && type=="result" && noticeId && j.contains("id") && j["id"]==noticeId){noticeId=0;inbox.update(j);}
+      else if(phase==3 && type=="pong")lastPong=now;
       else if(phase==3 && type=="event" && j.contains("id") && j["id"]==1)changed=true;
     }
   }
@@ -88,20 +95,21 @@ struct EventWatcher {
 #if LIBCURL_VERSION_NUM >= 0x075600
     while(!w.stopping()){
       try {w.session();}catch(...){}
-      w.connected=false;
+      w.connected=false;w.inbox.status(NoticeStatus::Disconnected);
       for(int i=0;i<150 && !w.stopping();i++)SDL_Delay(100);
     }
 #endif
     w.connected=false;return 0;
   }
   void start(const Api &a){
-    if(thread || !supported())return;
-    api=a;stop=false;changed=false;connected=false;
+    if(thread)return;
+    if(!supported()){inbox.publish({NoticeStatus::Unavailable,{}});return;}
+    inbox.reset();api=a;stop=false;changed=false;connected=false;
     thread=SDL_CreateThread(run,"ha-events",this);
   }
   void close(){
     stop=true;
     if(thread){SDL_WaitThread(thread,nullptr);thread=nullptr;}
-    connected=false;changed=false;api={};
+    connected=false;changed=false;api={};inbox.reset();
   }
 };

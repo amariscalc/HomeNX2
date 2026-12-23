@@ -15,6 +15,12 @@ async def test(exe):
             assert json.loads(await ws.recv())=={"id":1,"type":"subscribe_events","event_type":"state_changed"}
             await ws.send(json.dumps({"id":1,"type":"result","success":True}))
             await ws.send(json.dumps({"id":1,"type":"event","event":{"event_type":"state_changed"}}))
+            q=json.loads(await ws.recv())
+            assert q["type"]=="persistent_notification/get"
+            await ws.send(json.dumps({"id":q["id"],"type":"result","success":True,"result":[{"notification_id":"backup","title":"Backup complete","message":"Backup finished.","created_at":"2026-12-23T12:00:00Z"}]}))
+            q=json.loads(await ws.recv())
+            assert q["type"]=="persistent_notification/get"
+            await ws.send(json.dumps({"id":q["id"],"type":"result","success":True,"result":[]}))
             await ws.wait_closed()
         async with serve(handler,"127.0.0.1",0,ssl=ctx) as srv:
             port=srv.sockets[0].getsockname()[1]
@@ -23,5 +29,5 @@ async def test(exe):
             if code==77: print("SKIP curl lacks WebSocket; REST fallback")
             else:
                 assert code==0,code
-                print("OK authenticated TLS WebSocket event")
+                print("OK authenticated TLS WebSocket event and notification refresh")
 asyncio.run(test(sys.argv[1]))

@@ -2,7 +2,7 @@
   <img src="icon.jpg" width="100" alt="HomeNX2">
   <h1>HomeNX2</h1>
   <p><strong>A native Home Assistant client for Nintendo Switch 2</strong></p>
-  <p>0.5.0 alpha · C++20 and SDL2 · English / Español · No WebKit</p>
+  <p>0.5.1 alpha · C++20 and SDL2 · English / Español · No WebKit</p>
   <p><a href="docs/README.es.md">Leer en español</a> · <a href="#build-for-switch-2">Build</a> · <a href="#connect-your-home">Connect</a> · <a href="#controls">Controls</a></p>
   <img src="docs/images/exterior-050-en.png" width="900" alt="Home dashboard with interactive presence, lights and alerts">
 </div>
@@ -11,7 +11,21 @@ HomeNX2 connects to your existing Home Assistant server using its REST API. It d
 
 > **Alpha:** source code only. Screenshots in this README are desktop SDL2 renders with fictional devices; Switch 2 hardware, real integrations and return to hbmenu require verification.
 
-## What's new in 0.5.0
+## What's new in 0.5.1
+
+- **Notification inbox:** open Alerts on Home, then press X or tap Notifications. Read Home Assistant's persistent notifications, page through long messages, or refresh manually. The authenticated WebSocket fetches them every 30 seconds; unsupported servers show an unavailable state without affecting REST controls. Up to 100 newest notifications are shown, read only; nothing is dismissed or saved to disk.
+- **Camera refresh:** A refreshes a snapshot manually, X enables/disables automatic snapshots (three seconds between successful requests). On an invalid image the last valid frame remains visible; errors back off before another attempt. B closes the viewer immediately; an in-flight response is discarded. Not live video.
+- **Energy history:** select 1, 6 or 24 hours with ZL/ZR or the time buttons. The chart uses actual timestamps when present, and explicitly falls back to sample order otherwise.
+
+| Notification inbox | Notification detail |
+| --- | --- |
+| <img src="docs/images/notifications-051-en.png" width="440" alt="Persistent notification inbox"> | <img src="docs/images/notification-detail-051-en.png" width="440" alt="Notification detail"> |
+
+| Energy history | Camera snapshot |
+| --- | --- |
+| <img src="docs/images/history-051-en.png" width="440" alt="Time-axis chart with period controls"> | <img src="docs/images/camera-051-en.png" width="440" alt="Automatic snapshot mode with fictional camera image"> |
+
+## Features introduced in 0.5.0
 
 ### Simpler navigation
 
@@ -23,11 +37,7 @@ Four main tabs: Home, Rooms, Favorites and Settings. Search is opened with − r
 
 ### More device tools
 
-Settings provides explicit access to scenes, camera snapshots and energy sensors. On a numeric energy sensor, A opens the last 24 hours of recorded states (if Home Assistant history is available); the chart shows the available samples in chronological order, not an evenly spaced time axis. Cameras display a JPEG/PNG snapshot obtained from the configured Home Assistant server; press A to refresh. This is not live video. Scenes require explicit execution.
-
-| Energy history | Camera snapshot |
-| --- | --- |
-| <img src="docs/images/history-050-en.png" width="440" alt="Energy history with fixture data"> | <img src="docs/images/camera-050-en.png" width="440" alt="Camera snapshot viewer showing a fictional house image"> |
+Settings provides explicit access to scenes, camera snapshots and energy sensors. On a numeric energy sensor, A opens recorded states (if Home Assistant history is available). Cameras display a JPEG/PNG snapshot obtained from the configured Home Assistant server. Scenes require explicit execution.
 
 [Energy sensor list](docs/images/energy-050-en.png)
 
@@ -59,7 +69,7 @@ Select Alerts, At home or Lights with the controller or touch.
 | --- | --- |
 | <img src="docs/images/presence-050-en.png" width="440" alt="Presence popup"> | <img src="docs/images/lights-050-en.png" width="440" alt="Light control popup"> |
 
-[Alert details](docs/images/alerts-050-en.png) · [Room accessories](docs/images/room-050-en.png)
+[Alert details](docs/images/alerts-051-en.png) · [Room accessories](docs/images/room-050-en.png)
 
 Counts can be partial or unavailable. Alerts are not a substitute for a dedicated safety or alarm system.
 
@@ -99,7 +109,7 @@ Use the Home Assistant base URL (no Lovelace or API suffix) and a long-lived acc
 | X / − | Quick on/off (supported devices), refresh otherwise; − opens search |
 | + | Request exit |
 
-Accessories are filtered by supported device domains. Favorites and assigned summary readings are saved per server URL. The client refreshes states every 10 seconds by default (configurable). An optional curl WebSocket event subscription requests an earlier REST refresh; if the portlibs/server do not support it, REST polling remains available. Network failures trigger bounded backoff and automatic reconnect; failed commands are never replayed. New locally detected alerts appear briefly in the dashboard and are accessible through Alerts. The night mode dims the rendered UI, not the physical display. Joy-Con vibration, live camera streaming, Home Assistant persistent notifications and physical dock/exit validation are not included as verified features.
+Accessories are filtered by supported device domains. Favorites and assigned summary readings are saved per server URL. The client refreshes states every 10 seconds by default (configurable). An optional curl WebSocket event subscription requests an earlier REST refresh; if the portlibs/server do not support it, REST polling remains available. Network failures trigger bounded backoff and automatic reconnect; failed commands are never replayed. New locally detected alerts appear briefly in the dashboard and are accessible through Alerts. The night mode dims the rendered UI, not the physical display. Joy-Con vibration, live camera streaming and physical dock/exit validation are not included as verified features.
 
 ## Desktop development
 
