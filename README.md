@@ -2,28 +2,46 @@
   <img src="icon.jpg" width="100" alt="HomeNX2">
   <h1>HomeNX2</h1>
   <p><strong>A native Home Assistant client for Nintendo Switch 2</strong></p>
-  <p>0.4.8 alpha · C++20 and SDL2 · English / Español · No WebKit</p>
+  <p>0.5.0 alpha · C++20 and SDL2 · English / Español · No WebKit</p>
   <p><a href="docs/README.es.md">Leer en español</a> · <a href="#build-for-switch-2">Build</a> · <a href="#connect-your-home">Connect</a> · <a href="#controls">Controls</a></p>
-  <img src="docs/images/exterior-048.png" width="900" alt="Home dashboard with interactive presence, lights and alerts">
+  <img src="docs/images/exterior-050.png" width="900" alt="Home dashboard with interactive presence, lights and alerts">
 </div>
 
 HomeNX2 connects to your existing Home Assistant server using its REST API. It does not need a browser or a Lovelace dashboard. Use the controller or touchscreen to browse your home and operate supported accessories.
 
 > **Alpha:** source code only. Screenshots in this README are desktop SDL2 renders with fictional devices; Switch 2 hardware, real integrations and return to hbmenu require verification.
 
-## What's new in 0.4.8
+## What's new in 0.5.0
+
+### Simpler navigation
+
+Four main tabs: Home, Rooms, Favorites and Settings. Search is opened with − rather than having a permanent All tab. A opens the selected device controls; X toggles on/off devices or refreshes when there is no quick toggle. ZL/ZR rearrange favorites in their list. On the outside view ZL restores the selected automatic reading and ZR reassigns it; the Settings menu can reset all six. Settings also includes language, dimmed night mode, refresh interval and connection options.
+
+| Favorites | Settings |
+| --- | --- |
+| <img src="docs/images/favorites-050.png" width="440" alt="Favorites"> | <img src="docs/images/settings-050.png" width="440" alt="Settings"> |
+
+### More device tools
+
+Settings provides explicit access to scenes, camera snapshots and energy sensors. On a numeric energy sensor, A opens the last 24 hours of recorded states (if Home Assistant history is available); the chart shows the available samples in chronological order, not an evenly spaced time axis. Cameras display a JPEG/PNG snapshot obtained from the configured Home Assistant server; press A to refresh. This is not live video. Scenes require explicit execution.
+
+<img src="docs/images/history-050.png" width="900" alt="Energy history with fixture data">
+
+The Lights popup has an explicit X action to turn off all currently known, available, lit lights; confirmation is required.
+
+<img src="docs/images/all-off-050.png" width="900" alt="Confirmation before switching off lights">
 
 ### One climate control panel
 
 Set the target temperature with a slider and select the supported HVAC, fan, preset and swing modes in the same panel. Change the temperature with Left/Right or drag the slider, then press A or Apply. Other actions remain accessible without pressing B. The active options are marked and the panel stays open while a command refreshes. Available controls are discovered from each climate entity; not every device exposes every mode or temperature range.
 
-<img src="docs/images/climate-048.png" width="900" alt="Climate control with slider and mode buttons in one panel">
+<img src="docs/images/climate-050.png" width="900" alt="Climate control with slider and mode buttons in one panel">
 
 ### Your rooms, not a fixed house layout
 
 Switch between exterior and interior with Y or the view button. The interior illustration matches the exterior's visual style; the room buttons are generated from Home Assistant's areas and floors and show the actual accessories in each area. There is no imported floor plan. Unassigned accessories appear in an Unassigned group. If area lookup fails, the Rooms tab displays a warning.
 
-<img src="docs/images/interior-048.png" width="900" alt="Illustrative cutaway house with Home Assistant room shortcuts">
+<img src="docs/images/interior-050.png" width="900" alt="Illustrative cutaway house with Home Assistant room shortcuts">
 
 ### Interactive home summary
 
@@ -31,13 +49,13 @@ Select Alerts, At home or Lights with the controller or touch.
 - **Alerts:** view active alerts, such as an open door, low battery or offline accessory.
 - **At home:** view the known people and their presence states.
 - **Lights:** see on/off states and toggle individual lights directly.
-- The six readings on the right can be assigned or controlled, depending on their entity.
+- The six readings on the right can be assigned with ZR, restored with ZL and opened with A.
 
 | Presence | Lights |
 | --- | --- |
-| <img src="docs/images/presence-048.png" width="440" alt="Presence popup"> | <img src="docs/images/lights-048.png" width="440" alt="Light control popup"> |
+| <img src="docs/images/presence-050.png" width="440" alt="Presence popup"> | <img src="docs/images/lights-050.png" width="440" alt="Light control popup"> |
 
-[Alert details](docs/images/alerts-048.png) · [Room accessories](docs/images/room-048.png)
+[Alert details](docs/images/alerts-050.png) · [Room accessories](docs/images/room-050.png)
 
 Counts can be partial or unavailable. Alerts are not a substitute for a dedicated safety or alarm system.
 
@@ -72,12 +90,12 @@ Use the Home Assistant base URL (no Lovelace or API suffix) and a long-lived acc
 | D-pad / touch | Navigate controls and room buttons |
 | A / B | Select or apply / go back |
 | L / R | Change tab |
-| ZL / ZR | Previous / next page; on exterior ZL restores automatic selection for the focused metric |
+| ZL / ZR | Page in lists or interior; reorder favorites; on exterior reset / assign selected metric |
 | Y | Switch exterior / interior, or favorite an accessory |
-| X / − | More actions (list) / refresh (home) / search |
+| X / − | Quick on/off (supported devices), refresh otherwise; − opens search |
 | + | Request exit |
 
-Accessories are filtered by supported device domains. Favorites and assigned summary readings are saved per server URL. The client refreshes states about every ten seconds outside modal controls. Devices are operated through the Home Assistant API.
+Accessories are filtered by supported device domains. Favorites and assigned summary readings are saved per server URL. The client refreshes states every 10 seconds by default (configurable). An optional curl WebSocket event subscription requests an earlier REST refresh; if the portlibs/server do not support it, REST polling remains available. Network failures trigger bounded backoff and automatic reconnect; failed commands are never replayed. New locally detected alerts appear briefly in the dashboard and are accessible through Alerts. The night mode dims the rendered UI, not the physical display. Joy-Con vibration, live camera streaming, Home Assistant persistent notifications and physical dock/exit validation are not included as verified features.
 
 ## Desktop development
 

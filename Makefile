@@ -41,7 +41,7 @@ include $(DEVKITPRO)/libounce/switch2_rules
 TARGET		:=	HomeNX2
 APP_TITLE := HomeNX2
 APP_AUTHOR := Alberto Antonio Mariscal Casado
-APP_VERSION := 0.4.8
+APP_VERSION := 0.5.0
 ICON := icon.jpg
 BUILD		:=	build
 SOURCES		:= src

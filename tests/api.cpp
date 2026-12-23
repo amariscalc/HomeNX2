@@ -6,7 +6,7 @@ int main(int argc, char **argv) {
   api.ping();
   Api::Response r;
   char byte = 0;
-  assert(Api::collect(&byte, 1, Api::Response::limit + 1, &r) == 0 && r.full);
+  assert(Api::collect(&byte, 1, r.limit + 1, &r) == 0 && r.full);
   assert(Api::reason(CURLE_WRITE_ERROR, r) == "SIZE >32 MiB");
   assert(Api::reason(CURLE_COULDNT_CONNECT, {}) == "TCP");
   assert(Api::reason(CURLE_COULDNT_RESOLVE_HOST, {}) == "DNS");

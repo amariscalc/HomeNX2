@@ -8,9 +8,13 @@ enum Tab {
   Summary,
   Rooms,
   Favorites,
+  Settings,
   Controls,
   Climate,
   Everything,
+  Energy,
+  Cameras,
+  Scenes,
   TabCount
 };
 inline string normalized(string v) {
@@ -53,7 +57,7 @@ inline bool climate(const Entity &e) {
 }
 inline bool accessory(const Entity &e) {
   auto d=e.domain();
-  return d=="light" || d=="switch" || d=="climate" || d=="cover" || d=="fan" || d=="media_player" || d=="vacuum";
+  return d=="light" || d=="switch" || d=="climate" || d=="cover" || d=="fan" || d=="media_player" || d=="vacuum" || d=="scene" || d=="camera";
 }
 inline bool alertEntity(const Entity &e) {
   if(accessory(e) && e.state=="unavailable") return true;
@@ -80,6 +84,8 @@ struct Dashboard {
   vector<string> fav;
   string filename, query, draft, room;
   bool areasOk = false;
+  bool dim = false;
+  int refreshSeconds = 10;
   static string roomKey(const Entity &e) { return e.area.empty()?"Sin asignar / Unassigned":(e.floor.empty()?e.area:e.floor+" / "+e.area); }
   bool inside = false, failed = false;
   int tile = 0, assign = -1, interiorPage = 0;
@@ -87,7 +93,7 @@ struct Dashboard {
   vector<string> slots = vector<string>(6);
   void save() {
     std::ofstream out(filename);
-    out << J{{"favorites", fav}, {"slots", slots}}.dump(2);
+    out << J{{"favorites", fav}, {"slots", slots}, {"dim", dim}, {"refresh", refreshSeconds}}.dump(2);
     out.close();
     failed = !out;
   }
@@ -113,6 +119,8 @@ struct Dashboard {
         for (int k = 0; k < 6 && k < (int)j["slots"].size(); k++)
           if (j["slots"][k].is_string())
             slots[k] = j["slots"][k].get<string>();
+      if (j.contains("dim") && j["dim"].is_boolean()) dim=j["dim"].get<bool>();
+      if (j.contains("refresh") && j["refresh"].is_number_integer()) refreshSeconds=int(std::clamp(j["refresh"].get<long long>(),5LL,60LL));
       J list = j.value("favorites", J::array());
       j = std::move(list);
     }
@@ -135,6 +143,11 @@ struct Dashboard {
       fav.erase(it);
     save();
   }
+  void moveFavorite(const string &id,int delta) {
+    auto it=std::find(fav.begin(),fav.end(),id); if(it==fav.end())return;
+    int i=int(it-fav.begin()),j=std::clamp(i+delta,0,int(fav.size())-1);
+    if(i!=j){std::swap(fav[i],fav[j]);save();}
+  }
   Items roomGroups() const {
     Items out;
         std::map<string,Entity> groups;
@@ -149,7 +162,7 @@ struct Dashboard {
   }
   Items select() const {
     Items out;
-    if (tab == Summary)
+    if (tab == Settings || tab == Summary)
       return out;
     if (tab == Favorites) {
       for (auto &id : fav) {
@@ -167,6 +180,10 @@ struct Dashboard {
         for(auto &e:all) if(accessory(e) && roomKey(e)==room) out.push_back(e);
         std::stable_sort(out.begin(),out.end(),[](auto &a,auto &b){return a.control()>b.control();});
       }
+      return out;
+    }
+    if(tab==Energy || tab==Cameras || tab==Scenes) {
+      for(auto &e:all) if((tab==Energy && energy(e))||(tab==Cameras && domain(e,"camera"))||(tab==Scenes && domain(e,"scene")))out.push_back(e);
       return out;
     }
     auto term = normalized(query);

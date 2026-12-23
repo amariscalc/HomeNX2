@@ -24,7 +24,7 @@ struct Entity {
   J params = J::object();
   string domain() const { return id.substr(0, id.find('.')); }
   bool control() const {
-    if (state == "unavailable" || state == "unknown") return false;
+    if (state == "unavailable" || (state == "unknown" && domain()!="scene")) return false;
     auto d = domain();
     return d == "light" || d == "switch" || d == "fan" ||
       d == "input_boolean" || d == "climate" || d == "cover" ||
@@ -146,11 +146,11 @@ struct Api {
   struct Response {
     string data;
     bool full = false, oom = false;
-    static constexpr size_t limit = 32u * 1024 * 1024;
+    size_t limit = 32u * 1024 * 1024;
   };
   static size_t collect(char *p, size_t n, size_t m, void *data) {
     auto &r = *static_cast<Response *>(data);
-    if (n && m > (Response::limit - r.data.size()) / n) {
+    if (n && m > (r.limit - r.data.size()) / n) {
       r.full = true;
       return 0;
     }
@@ -194,7 +194,7 @@ struct Api {
       return "CURL";
     }
   }
-  J request(string path, string body = "") const {
+  J request(string path, string body = "", string *binary = nullptr) const {
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> h(curl_easy_init(),
                                                           curl_easy_cleanup);
     if (!h)
@@ -221,6 +221,7 @@ struct Api {
         !curl_slist_append(headers, "Content-Type: application/json"))
       throw std::runtime_error("Memoria insuficiente");
     Response response;
+    if(binary)response.limit=8u*1024*1024;
     const string stage = path == "/api/"         ? "API"
                          : path == "/api/states" ? "STATES"
                                                  : "SERVICE";
@@ -262,6 +263,7 @@ struct Api {
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
     if (code != 200)
       throw std::runtime_error(stage + " / HTTP " + std::to_string(code));
+    if(binary) { *binary=std::move(response.data);return nullptr; }
     if (path == "/api/template") {
       auto parsed = J::parse(response.data, nullptr, false);
       if (parsed.is_discarded()) throw std::runtime_error("AREAS / JSON");
@@ -297,6 +299,18 @@ struct Api {
     for (auto &r: rows) if(r.is_object() && r.contains("entities") && r["entities"].is_array())
       for(auto &id:r["entities"]) if(id.is_string()) map[id.get<string>()]={str(r,"name",str(r,"id")),str(r,"floor")};
     for(auto &e:items) if(auto it=map.find(e.id);it!=map.end()) {e.area=it->second.first;e.floor=it->second.second;}
+  }
+  string snapshot(const Entity &e) const {
+    if(e.domain()!="camera")throw std::runtime_error("Camera only");
+    string bytes; request("/api/camera_proxy/"+e.id,"",&bytes);return bytes;
+  }
+  J history(const Entity &e) const {
+    return request("/api/history/period?filter_entity_id="+e.id+"&minimal_response&no_attributes");
+  }
+  void lightsOff(const vector<string> &ids) const {
+    if(ids.empty())return;
+    for(auto &id:ids)if(!id.starts_with("light."))throw std::runtime_error("Lights only");
+    request("/api/services/light/turn_off",J{{"entity_id",ids}}.dump());
   }
   void change(const Entity &e) const {
     if (!e.control())

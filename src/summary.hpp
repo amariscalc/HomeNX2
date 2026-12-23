@@ -3,8 +3,8 @@
 const int cyan = 0x65dafa, muted = 0x9cb6cf, amber = 0xffc267;
 string titleFor(int t) {
   string names[] = {tr("Inicio", "Home"),        tr("Estancias", "Rooms"),
-                    tr("Favoritos", "Favorites"), tr("Controles", "Controls"),
-                    tr("Clima", "Climate"),      tr("Todo", "All")};
+                    tr("Favoritos", "Favorites"), tr("Ajustes", "Settings"), tr("Controles", "Controls"),
+                    tr("Clima", "Climate"),      tr("Búsqueda", "Search"), tr("Energía","Energy"), tr("Cámaras","Cameras"), tr("Escenas","Scenes")};
   return names[t];
 }
 string slotName(int k) {
@@ -15,10 +15,10 @@ string slotName(int k) {
 }
 void nav() {
   img({26, 665, 316, 72}, {12, 8, 251, 57});
-  for (int n = 0; n < TabCount; n++) {
-    int x = 275 + n * 149;
-    rect(x, 18, 142, 47, dash.tab == n ? mint : 0x102440, 14);
-    label(x + 17, 49, titleFor(n), 21, 120, dash.tab == n ? navy : white);
+  for (int n = 0; n <= Settings; n++) {
+    int x = 275 + n * 223;
+    rect(x, 18, 215, 47, dash.tab == n ? mint : 0x102440, 14);
+    label(x + 17, 49, titleFor(n), 23, 190, dash.tab == n ? navy : white);
   }
 }
 void quad(SDL_Point a, SDL_Point b, SDL_Point c, SDL_Point d, int fill,
