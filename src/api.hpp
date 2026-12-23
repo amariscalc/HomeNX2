@@ -1,0 +1,280 @@
+#pragma once
+#include "json.hpp"
+#include <algorithm>
+#include <atomic>
+#include <curl/curl.h>
+inline std::atomic<bool> shuttingDown{false};
+inline int stopTransfer(void *, curl_off_t, curl_off_t, curl_off_t,
+                        curl_off_t) {
+  return shuttingDown.load() ? 1 : 0;
+}
+#include <arpa/inet.h>
+#include <fstream>
+#include <memory>
+#include <netdb.h>
+using std::string;
+using std::vector;
+using J = nlohmann::json;
+struct Entity {
+  string id, name, state, unit, kind = "", temp = "";
+  bool control() const {
+    auto d = id.substr(0, id.find('.'));
+    return (state == "on" || state == "off") &&
+           (d == "light" || d == "switch" || d == "fan" ||
+            d == "input_boolean");
+  }
+};
+using Items = vector<Entity>;
+inline string str(const J &j, const char *k, string alt = "") {
+  auto it = j.find(k);
+  return it != j.end() && it->is_string() ? it->get<string>() : alt;
+}
+inline Items parse(const J &data) {
+  if (!data.is_array())
+    throw std::runtime_error("Respuesta inesperada");
+  Items out;
+  for (auto &row : data) {
+    auto id = str(row, "entity_id"), state = str(row, "state");
+    if (id.empty() || id.size() > 255 || id.find('.') == string::npos ||
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789.") !=
+            string::npos ||
+        state.empty())
+      continue;
+    auto a = row.find("attributes");
+    out.push_back({id, a == row.end() ? id : str(*a, "friendly_name", id),
+                   state,
+                   a == row.end() ? "" : str(*a, "unit_of_measurement")});
+    if (a != row.end() && a->is_object()) {
+      out.back().kind = str(*a, "device_class");
+      auto t = a->find("current_temperature");
+      if (id.rfind("weather.", 0) == 0)
+        t = a->find("temperature");
+      if (t != a->end() && t->is_number())
+        out.back().temp = t->dump() + "°";
+    }
+  }
+  std::stable_sort(out.begin(), out.end(),
+                   [](auto &a, auto &b) { return a.id < b.id; });
+  return out;
+}
+struct Api {
+  string url, token, ca;
+  static bool privateAddr(uint32_t ip) {
+    auto a = ntohl(ip);
+    return (a >> 24) == 10 || (a >> 20) == 0xac1 || (a >> 16) == 0xc0a8;
+  }
+  static bool localHost(const string &host) {
+    auto cut = host.find(':');
+    auto name = host.substr(0, cut);
+    if (cut != string::npos) {
+      auto port = host.substr(cut + 1);
+      if (port.empty() || port.size() > 5 ||
+          port.find_first_not_of("0123456789") != string::npos ||
+          std::stoi(port) < 1 || std::stoi(port) > 65535)
+        return false;
+    }
+    in_addr ip{};
+    if (inet_pton(AF_INET, name.c_str(), &ip) == 1)
+      return privateAddr(ip.s_addr);
+    return name.size() > 6 && name.ends_with(".local") && name[0] != '.' &&
+           name.find("..") == string::npos &&
+           name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR"
+                                  "STUVWXYZ0123456789.-") == string::npos;
+  }
+  static string localMapping(const string &url) {
+    if (!url.starts_with("http://"))
+      return {};
+    auto host = url.substr(7);
+    if (!localHost(host))
+      throw std::runtime_error("HTTP / LAN only");
+    auto cut = host.find(':');
+    auto name = host.substr(0, cut);
+    if (!name.ends_with(".local"))
+      return {};
+    addrinfo hints{}, *list = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(name.c_str(), nullptr, &hints, &list) != 0 || !list)
+      throw std::runtime_error("DNS .local (6) - Usa la IP LAN");
+    std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> guard(list,
+                                                             freeaddrinfo);
+    for (auto i = list; i; i = i->ai_next) {
+      if (i->ai_family != AF_INET || !i->ai_addr)
+        continue;
+      auto ip = reinterpret_cast<sockaddr_in *>(i->ai_addr)->sin_addr;
+      char buf[INET_ADDRSTRLEN];
+      if (privateAddr(ip.s_addr) && inet_ntop(AF_INET, &ip, buf, sizeof buf))
+        return name + ":" +
+               (cut == string::npos ? "80" : host.substr(cut + 1)) + ":" + buf;
+    }
+    throw std::runtime_error("HTTP / LAN only");
+  }
+  static Api load(const string &path, string ca) {
+    std::ifstream in(path);
+    if (!in)
+      throw std::runtime_error("Falta servidor.json. Consulta la guía.");
+    return from(J::parse(in, nullptr, false), ca);
+  }
+  static Api from(const J &j, string ca) {
+    auto u = str(j, "url"), t = str(j, "token");
+    if (u.ends_with('/'))
+      u.pop_back();
+    bool tls = u.starts_with("https://");
+    auto host = u.substr(std::min(u.size(), size_t(tls ? 8 : 7)));
+    if (host.empty() ||
+        host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU"
+                               "VWXYZ0123456789.:-[]") != string::npos ||
+        (!tls && !(u.starts_with("http://") && j.contains("permitir_http") &&
+                   j["permitir_http"] == true && localHost(host))))
+      throw std::runtime_error("Revisa la URL y el protocolo");
+    if (t.empty() || t.size() > 4096 ||
+        t.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx"
+                            "yz0123456789._~-") != string::npos)
+      throw std::runtime_error("Revisa el token");
+    return {u, t, ca};
+  }
+  struct Response {
+    string data;
+    bool full = false, oom = false;
+    static constexpr size_t limit = 32u * 1024 * 1024;
+  };
+  static size_t collect(char *p, size_t n, size_t m, void *data) {
+    auto &r = *static_cast<Response *>(data);
+    if (n && m > (Response::limit - r.data.size()) / n) {
+      r.full = true;
+      return 0;
+    }
+    try {
+      r.data.append(p, n * m);
+    } catch (...) {
+      r.oom = true;
+      return 0;
+    }
+    return n * m;
+  }
+  static string reason(CURLcode e, const Response &r) {
+    if (r.full)
+      return "SIZE >32 MiB";
+    if (r.oom)
+      return "RAM";
+    switch (e) {
+    case CURLE_UNSUPPORTED_PROTOCOL:
+      return "PROTOCOL";
+    case CURLE_URL_MALFORMAT:
+      return "URL";
+    case CURLE_COULDNT_RESOLVE_HOST:
+      return "DNS";
+    case CURLE_COULDNT_CONNECT:
+      return "TCP";
+    case CURLE_OPERATION_TIMEDOUT:
+      return "TIMEOUT";
+    case CURLE_SSL_CONNECT_ERROR:
+      return "TLS";
+    case CURLE_PEER_FAILED_VERIFICATION:
+      return "CERT";
+    case CURLE_SSL_CACERT_BADFILE:
+      return "CA";
+    case CURLE_RECV_ERROR:
+      return "RECV";
+    case CURLE_GOT_NOTHING:
+      return "EMPTY";
+    case CURLE_PARTIAL_FILE:
+      return "PARTIAL";
+    default:
+      return "CURL";
+    }
+  }
+  J request(string path, string body = "") const {
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> h(curl_easy_init(),
+                                                          curl_easy_cleanup);
+    if (!h)
+      throw std::runtime_error("Error de red");
+    if (shuttingDown.load())
+      throw std::runtime_error("Closing");
+    auto c = h.get();
+    curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, stopTransfer);
+    curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+    auto mapping = localMapping(url);
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> pinned(
+        nullptr, curl_slist_free_all);
+    if (!mapping.empty()) {
+      pinned.reset(curl_slist_append(nullptr, mapping.c_str()));
+      if (!pinned ||
+          curl_easy_setopt(c, CURLOPT_RESOLVE, pinned.get()) != CURLE_OK)
+        throw std::runtime_error("DNS .local (6) - Usa la IP LAN");
+    }
+    auto headers =
+        curl_slist_append(nullptr, ("Authorization: Bearer " + token).c_str());
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> guard(
+        headers, curl_slist_free_all);
+    if (!headers ||
+        !curl_slist_append(headers, "Content-Type: application/json"))
+      throw std::runtime_error("Memoria insuficiente");
+    Response response;
+    const string stage = path == "/api/"         ? "API"
+                         : path == "/api/states" ? "STATES"
+                                                 : "SERVICE";
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "gzip");
+    curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+#ifdef __SWITCH__
+    curl_easy_setopt(c, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+#endif
+    curl_easy_setopt(c, CURLOPT_URL, (url + path).c_str());
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(c, CURLOPT_PROXY, "");
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(c, CURLOPT_CAINFO, ca.c_str());
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, collect);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &response);
+    if (!body.empty())
+      curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.c_str());
+    if (shuttingDown.load())
+      throw std::runtime_error("Closing");
+    auto status = curl_easy_perform(c);
+#ifdef __SWITCH__
+    // On libnx CAfile is an additional import. Retry only a failed CA import
+    // using the platform trust store. Never retry a service call or a bad cert.
+    if (!shuttingDown.load() && status == CURLE_SSL_CACERT_BADFILE &&
+        body.empty() && response.data.empty()) {
+      curl_easy_setopt(c, CURLOPT_CAINFO, static_cast<const char *>(nullptr));
+      status = curl_easy_perform(c);
+    }
+#endif
+    if (status != CURLE_OK)
+      throw std::runtime_error(stage + " / " + reason(status, response) + " (" +
+                               std::to_string(int(status)) + ")");
+    long code = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    if (code != 200)
+      throw std::runtime_error(stage + " / HTTP " + std::to_string(code));
+    if (!body.empty())
+      return nullptr;
+    auto parsed = J::parse(response.data, nullptr, false);
+    if (parsed.is_discarded())
+      throw std::runtime_error(stage + " / JSON");
+    return parsed;
+  }
+  void ping() const {
+    auto info = request("/api/");
+    if (str(info, "message").empty())
+      throw std::runtime_error("API / NOT HA");
+  }
+  Items states() const {
+    auto data = request("/api/states");
+    if (!data.is_array())
+      throw std::runtime_error("STATES / JSON");
+    return parse(data);
+  }
+  void change(const Entity &e) const {
+    if (!e.control())
+      throw std::runtime_error("Solo lectura");
+    request("/api/services/" + e.id.substr(0, e.id.find('.')) +
+                (e.state == "on" ? "/turn_off" : "/turn_on"),
+            J{{"entity_id", e.id}}.dump());
+  }
+};
