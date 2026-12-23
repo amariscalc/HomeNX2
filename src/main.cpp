@@ -1549,7 +1549,9 @@ int main(int argc, char **argv) {
     padUpdate(&pad);
     auto b = padGetButtonsDown(&pad);
     if (b & HidNpadButton_Plus) {
-      key(Exit);
+      exitReason = "plus";
+      shuttingDown = true;
+      running = false;
       break;
     } else if (b & HidNpadButton_L)
       key(PrevTab);
@@ -1662,22 +1664,6 @@ int main(int argc, char **argv) {
     worker = nullptr;
   }
   exitLog("worker stopped");
-#ifdef __SWITCH__
-  if (!std::strcmp(exitReason, "plus") || !std::strcmp(exitReason, "back")) {
-    ReleaseGate gate;
-    exitLog("waiting for release");
-    while (appletMainLoop()) {
-      padUpdate(&pad);
-      if (gate.update((padGetButtons(&pad) &
-                       (HidNpadButton_Plus | HidNpadButton_B)) != 0,
-                      SDL_GetTicks())) {
-        exitLog("released");
-        break;
-      }
-      SDL_Delay(10);
-    }
-  }
-#endif
   if (houseArt) SDL_DestroyTexture(houseArt);
   if (interiorArt) SDL_DestroyTexture(interiorArt);
   SDL_DestroyTexture(art);
