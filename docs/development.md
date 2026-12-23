@@ -22,6 +22,9 @@ c++ -std=c++20 -Ivendor -Isrc tests/rooms.cpp -o /tmp/homenx-rooms && /tmp/homen
 c++ -std=c++20 -Ivendor -Isrc tests/alerts.cpp -o /tmp/homenx-alerts && /tmp/homenx-alerts
 SDL_VIDEODRIVER=dummy ./HomeNX2-linux --ui-048
 python3 tests/ui_service.py
+# English screenshots, run in a clean fixture directory with romfs linked:
+SDL_VIDEODRIVER=dummy ./HomeNX2-linux --ui-050-en
+HOMENX2_TEST_LANGUAGE=en python3 tests/ui_service.py
 # Optional, requires Python websockets + curl with WSS:
 # c++ -std=c++20 -Ivendor -Isrc tests/events.cpp -o /tmp/events $(sdl2-config --cflags --libs) -lcurl -pthread
 # python3 tests/events.py /tmp/events

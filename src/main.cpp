@@ -1458,8 +1458,8 @@ int main(int argc, char **argv) {
     SDL_SaveBMP(canvas, "inside.bmp");
     running = false;
   }
-  if (argc == 2 && string(argv[1]) == "--ui-048") {
-    screen=Live; dash.open("ui050","");dash.areasOk=true; english=false; last=SDL_GetTicks();
+  if (argc == 2 && (string(argv[1]) == "--ui-048" || string(argv[1]) == "--ui-050-en")) {
+    screen=Live; dash.open("ui050","");dash.areasOk=true; english=string(argv[1])=="--ui-050-en"; last=SDL_GetTicks();
     dash.all={
       {"light.salon","Lámpara del salón","on",""},
       {"light.dorm","Luz del dormitorio","off",""},
@@ -1475,8 +1475,11 @@ int main(int argc, char **argv) {
       {"sensor.energy","Consumo","0.7","kW"},
       {"weather.outside","Exterior","cloudy","","","15°"}
     };
-    const char *areas[]={"Salón","Dormitorio","Cocina","Salón","Despacho","Terraza","Estudio"};
-    for(int i=0;i<7;i++)dash.all[i].area=areas[i];
+    const char *areasEs[]={"Salón","Dormitorio","Cocina","Salón","Despacho","Terraza","Estudio"};
+    const char *areasEn[]={"Living room","Bedroom","Kitchen","Living room","Office","Terrace","Study"};
+    const char *namesEn[]={"Living room lamp","Bedroom light","Kitchen light","Living room AC","Desk plug","Terrace blind","Study fan","Alex","Sam","Front door","Solar power","Consumption","Outdoor"};
+    for(int i=0;i<7;i++)dash.all[i].area=english?areasEn[i]:areasEs[i];
+    if(english)for(size_t i=0;i<dash.all.size();i++)dash.all[i].name=namesEn[i];
     auto &ac=dash.all[3];
     ac.attrs={{"supported_features",1|8|16|32},{"temperature",23},{"min_temp",16},{"max_temp",30},{"target_temp_step",0.5},
       {"hvac_modes",{"off","cool","heat","auto","dry","fan_only"}},{"fan_modes",{"auto","low","high"}},

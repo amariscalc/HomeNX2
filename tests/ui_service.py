@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile, ssl, threading, subprocess, http.server, json, os, shutil
 root=Path(__file__).resolve().parents[1]
+english=os.environ.get("HOMENX2_TEST_LANGUAGE")=="en"
 class HA(http.server.BaseHTTPRequestHandler):
     light="off"
     mode="cool"
@@ -20,7 +21,7 @@ class HA(http.server.BaseHTTPRequestHandler):
             b=(root/"romfs"/"house.png").read_bytes()
             self.send_response(200);self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
         assert self.path=="/api/states"
-        self.reply([{"entity_id":"sensor.energy","state":"0.5","attributes":{"unit_of_measurement":"kW"}},{"entity_id":"camera.test","state":"idle","attributes":{}},{"entity_id":"scene.test","state":"unknown","attributes":{}},{"entity_id":"light.test","state":HA.light,"attributes":{"friendly_name":"Light"}},
+        self.reply([{"entity_id":"sensor.energy","state":"0.5","attributes":{"unit_of_measurement":"kW","friendly_name":"Home energy" if english else "Consumo de casa"}},{"entity_id":"camera.test","state":"idle","attributes":{"friendly_name":"Front camera" if english else "Cámara exterior"}},{"entity_id":"scene.test","state":"unknown","attributes":{"friendly_name":"Evening" if english else "Atardecer"}},{"entity_id":"light.test","state":HA.light,"attributes":{"friendly_name":"Light"}},
           {"entity_id":"climate.test","state":HA.mode,"attributes":{"friendly_name":"AC","temperature":HA.temp,
            "supported_features":1,"min_temp":16,"max_temp":30,"target_temp_step":0.5,"hvac_modes":["cool","heat","off"]}}])
     def do_POST(self):
@@ -45,6 +46,7 @@ with tempfile.TemporaryDirectory() as d:
     rom=p/"romfs";rom.mkdir()
     for f in ("Outfit.ttf","design.png","house.png","interior.png"): (rom/f).symlink_to(root/"romfs"/f)
     (rom/"cacert.pem").symlink_to(cert)
+    if english: (p/"language.txt").write_text("en")
     try:
         subprocess.run([os.environ.get("HOMENX2_DESKTOP",str(root/"HomeNX2-linux")),"--ui-service-048",f"https://127.0.0.1:{srv.server_port}"],cwd=p,env=dict(os.environ,SDL_VIDEODRIVER="dummy"),check=True,timeout=25)
         assert HA.commands==[("/api/services/light/turn_on",{"entity_id":"light.test"}),("/api/services/climate/set_temperature",{"entity_id":"climate.test","temperature":22.5}),("/api/services/climate/set_hvac_mode",{"entity_id":"climate.test","hvac_mode":"heat"}),("/api/services/light/turn_off",{"entity_id":["light.test"]}),("/api/services/scene/turn_on",{"entity_id":"scene.test"})]
